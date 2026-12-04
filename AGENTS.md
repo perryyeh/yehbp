@@ -23,3 +23,4 @@
 - yehbp upgrades should overwrite `/usr/local/bin/yehbp` without creating `.bak-*` files, and update checks must ignore remote versions that are not strictly greater than the local version.
 - Docker app installers should match existing replacement semantics: if the target app directory already exists under the selected dockerapps path, treat it as a replacement install and move/replace the old directory consistently with other app installers. Do not silently merge or preserve app state unless explicitly requested.
 - For changes limited to the yehbp repository, verify locally only; do not use n350/r76s or other remote hosts for validation or temporary testing unless explicitly requested.
+- IPTV CLI commands, data files, and playlist rules are in `assets/iptv/AGENTS.md`. Read that file before changing `assets/iptv/`; do not copy it back into this file.
