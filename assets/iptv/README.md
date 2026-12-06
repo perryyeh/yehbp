@@ -131,3 +131,4 @@ cat tel/resolution.json
 接口参考 [pcg562240/pcg-iptv](https://github.com/pcg562240/pcg-iptv)。
 
 DIYP 适配见 [README-diyp.md](README-diyp.md)。
+TVOD 回看适配见 [README-tvod.md](README-tvod.md)。
