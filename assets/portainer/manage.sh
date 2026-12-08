@@ -1,8 +1,94 @@
 #!/bin/bash
 # YehBP Portainer 与 Portainer Agent 管理模块（由 install.sh 按需加载）
 
+_portainer_deploy_staged_compose() {
+    local label="$1" svc="$2" target_dir="$3" stage_dir="$4" ts="$5"
+    shift 5
+    local -a compose_cmd=("$@")
+    local backup_cname="" old_running="" bak_dir=""
+
+    echo "🔎 ${label} compose 校验..."
+    if ! (cd "$stage_dir" && "${compose_cmd[@]}" -p "$svc" -f compose.yaml config >/dev/null); then
+        echo "❌ ${label} compose 校验失败，未修改现役容器与目录。"
+        rm -rf -- "$stage_dir"
+        return 1
+    fi
+
+    if docker ps -a --format '{{.Names}}' | grep -qx "$svc"; then
+        backup_cname="${svc}.bak-${ts}"
+        old_running="$(docker inspect -f '{{.State.Running}}' "$svc" 2>/dev/null || echo "")"
+        if docker ps -a --format '{{.Names}}' | grep -qx "$backup_cname"; then
+            echo "❌ 备份容器名已存在：$backup_cname（请手动处理后重试）"
+            rm -rf -- "$stage_dir"
+            return 1
+        fi
+        echo "🧩 发现旧 ${label} 容器，先停止并重命名为备份：$backup_cname"
+        docker stop "$svc" >/dev/null 2>&1 || true
+        if ! docker rename "$svc" "$backup_cname"; then
+            echo "❌ 旧 ${label} 容器重命名失败，正在恢复旧容器状态..."
+            [ "$old_running" = "true" ] && docker start "$svc" >/dev/null 2>&1 || true
+            rm -rf -- "$stage_dir"
+            return 1
+        fi
+    fi
+
+    _portainer_rollback_container() {
+        if docker ps -a --format '{{.Names}}' | grep -qx "$svc"; then
+            docker rm -f "$svc" >/dev/null 2>&1 || true
+        fi
+        if [ -n "$backup_cname" ] && docker ps -a --format '{{.Names}}' | grep -qx "$backup_cname"; then
+            docker rename "$backup_cname" "$svc" >/dev/null 2>&1 || true
+            [ "$old_running" = "true" ] && docker start "$svc" >/dev/null 2>&1 || true
+            echo "🔁 已回滚恢复旧 ${label} 容器：$svc"
+        fi
+    }
+
+    if [ -d "$target_dir" ]; then
+        bak_dir="${target_dir}.bak-${ts}"
+        echo "🔄 检测到现有 ${label} 目录，替换安装：$target_dir -> $bak_dir"
+        if ! mv "$target_dir" "$bak_dir"; then
+            echo "❌ 备份旧 ${label} 目录失败，正在回滚..."
+            _portainer_rollback_container
+            rm -rf -- "$stage_dir"
+            return 1
+        fi
+    else
+        echo "⬇️ 首次安装 ${label}：$target_dir"
+    fi
+
+    if ! mv "$stage_dir" "$target_dir"; then
+        echo "❌ 切换 ${label} 目录失败，正在回滚..."
+        if [ -n "$bak_dir" ] && [ -d "$bak_dir" ]; then
+            mv "$bak_dir" "$target_dir" 2>/dev/null || true
+            echo "🔁 已回滚恢复旧 ${label} 目录：$target_dir"
+        fi
+        _portainer_rollback_container
+        rm -rf -- "$stage_dir"
+        return 1
+    fi
+
+    echo "🚀 使用 compose 启动 ${label}..."
+    if ! (cd "$target_dir" && yehbp_compose_up "${compose_cmd[@]}" -p "$svc" -f compose.yaml up -d); then
+        echo "❌ ${label} 启动失败，正在回滚..."
+        if [ -n "$bak_dir" ] && [ -d "$bak_dir" ]; then
+            rm -rf -- "$target_dir" 2>/dev/null || true
+            mv "$bak_dir" "$target_dir" 2>/dev/null || true
+            echo "🔁 已回滚恢复旧 ${label} 目录：$target_dir"
+        else
+            rm -rf -- "$target_dir" 2>/dev/null || true
+        fi
+        _portainer_rollback_container
+        return 1
+    fi
+
+    if [ -n "$backup_cname" ] && docker ps -a --format '{{.Names}}' | grep -qx "$backup_cname"; then
+        docker rm -f "$backup_cname" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
 install_portainer() {
-    local dockerapps portainer_dir compose_file env_file bak_dir ts host_ip
+    local dockerapps portainer_dir stage_dir compose_file stage_compose stage_env ts host_ip
     local -a COMPOSE
 
     echo "🧩 安装 Portainer Server"
@@ -29,42 +115,32 @@ install_portainer() {
 
     portainer_dir="${dockerapps}/portainer"
     compose_file="${portainer_dir}/compose.yaml"
-    env_file="${portainer_dir}/.env"
     ts="$(date +%Y%m%d-%H%M%S)"
 
     yehbp_prefetch_image 'portainer/portainer-ce:lts' "$dockerapps" || return 1
-    if docker ps -a --format '{{.Names}}' | grep -qx portainer; then
-        echo "🧩 发现旧 Portainer 容器，正在移除..."
-        docker rm -f portainer >/dev/null || return 1
-    fi
 
-    if [ -d "$portainer_dir" ]; then
-        bak_dir="${portainer_dir}.bak-${ts}"
-        echo "🔄 检测到现有 Portainer 目录，替换安装：$portainer_dir -> $bak_dir"
-        mv "$portainer_dir" "$bak_dir" || return 1
-    else
-        echo "⬇️ 首次安装 Portainer：$portainer_dir"
-    fi
+    stage_dir="$(mktemp -d "${dockerapps}/.portainer.next.XXXXXX")" || return 1
+    stage_compose="${stage_dir}/compose.yaml"
+    stage_env="${stage_dir}/.env"
 
-    mkdir -p "$portainer_dir" || return 1
-
-    {
+    if ! {
         printf '%s\n' 'services:' '  portainer:' '    image: portainer/portainer-ce:lts' '    container_name: portainer' '    restart: always'
         if [ -n "$PORTAINER_AGENT_SECRET" ]; then
             printf '%s\n' '    env_file:' '      - .env'
         fi
         printf '%s\n' '    ports:' '      - "9443:9443"' '    volumes:' '      - /var/run/docker.sock:/var/run/docker.sock' '      - ./:/data'
-    } > "$compose_file" || return 1
+    } > "$stage_compose"; then
+        rm -rf -- "$stage_dir"
+        return 1
+    fi
     if [ -n "$PORTAINER_AGENT_SECRET" ]; then
-        (umask 077 && printf 'AGENT_SECRET=%s\n' "$PORTAINER_AGENT_SECRET" > "$env_file") || return 1
-        chmod 0600 "$env_file" || return 1
+        if ! (umask 077 && printf 'AGENT_SECRET=%s\n' "$PORTAINER_AGENT_SECRET" > "$stage_env") || ! chmod 0600 "$stage_env"; then
+            rm -rf -- "$stage_dir"
+            return 1
+        fi
     fi
 
-    echo "🔎 Portainer compose 校验..."
-    (cd "$portainer_dir" && "${COMPOSE[@]}" -p portainer -f compose.yaml config >/dev/null) || return 1
-
-    echo "🚀 使用 compose 启动 Portainer..."
-    (cd "$portainer_dir" && yehbp_compose_up "${COMPOSE[@]}" -p portainer -f compose.yaml up -d) || return 1
+    _portainer_deploy_staged_compose "Portainer" "portainer" "$portainer_dir" "$stage_dir" "$ts" "${COMPOSE[@]}" || return 1
 
     host_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
     [ -z "$host_ip" ] && host_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -298,7 +374,7 @@ configure_portainer_agent_secret() {
 }
 
 install_portainer_agent() {
-    local dockerapps agent_dir compose_file env_file bak_dir ts docker_root host_ip
+    local dockerapps agent_dir stage_dir compose_file stage_compose stage_env ts docker_root host_ip
     local -a COMPOSE
 
     echo "🧩 安装 Portainer Agent"
@@ -330,38 +406,35 @@ install_portainer_agent() {
 
     agent_dir="${dockerapps}/portainer_agent"
     compose_file="${agent_dir}/compose.yaml"
-    env_file="${agent_dir}/.env"
     ts="$(date +%Y%m%d-%H%M%S)"
     yehbp_prefetch_image 'portainer/agent:lts' "$dockerapps" || return 1
-    if docker ps -a --format '{{.Names}}' | grep -qx portainer_agent; then
-        echo "🧩 发现旧 Portainer Agent 容器，正在移除..."
-        docker rm -f portainer_agent >/dev/null || return 1
-    fi
-    if [ -d "$agent_dir" ]; then
-        bak_dir="${agent_dir}.bak-${ts}"
-        echo "🔄 检测到现有 Portainer Agent 目录，替换安装：$agent_dir -> $bak_dir"
-        mv "$agent_dir" "$bak_dir" || return 1
-    else
-        echo "⬇️ 首次安装 Portainer Agent：$agent_dir"
-    fi
-    mkdir -p "${agent_dir}/data" || return 1
 
-    {
+    stage_dir="$(mktemp -d "${dockerapps}/.portainer_agent.next.XXXXXX")" || return 1
+    stage_compose="${stage_dir}/compose.yaml"
+    stage_env="${stage_dir}/.env"
+    if ! mkdir -p "${stage_dir}/data"; then
+        rm -rf -- "$stage_dir"
+        return 1
+    fi
+
+    if ! {
         printf '%s\n' 'services:' '  portainer_agent:' '    image: portainer/agent:lts' '    container_name: portainer_agent' '    restart: always' '    ports:' '      - "9001:9001"'
         if [ -n "$PORTAINER_AGENT_SECRET" ]; then
             printf '%s\n' '    env_file:' '      - .env'
         fi
         printf '%s\n' '    volumes:' '      - /var/run/docker.sock:/var/run/docker.sock' "      - ${docker_root}/volumes:/var/lib/docker/volumes" '      - ./data:/data'
-    } > "$compose_file" || return 1
+    } > "$stage_compose"; then
+        rm -rf -- "$stage_dir"
+        return 1
+    fi
     if [ -n "$PORTAINER_AGENT_SECRET" ]; then
-        (umask 077 && printf 'AGENT_SECRET=%s\n' "$PORTAINER_AGENT_SECRET" > "$env_file") || return 1
-        chmod 0600 "$env_file" || return 1
+        if ! (umask 077 && printf 'AGENT_SECRET=%s\n' "$PORTAINER_AGENT_SECRET" > "$stage_env") || ! chmod 0600 "$stage_env"; then
+            rm -rf -- "$stage_dir"
+            return 1
+        fi
     fi
 
-    echo "🔎 Portainer Agent compose 校验..."
-    (cd "$agent_dir" && "${COMPOSE[@]}" -p portainer_agent -f compose.yaml config >/dev/null) || return 1
-    echo "🚀 使用 compose 启动 Portainer Agent..."
-    (cd "$agent_dir" && yehbp_compose_up "${COMPOSE[@]}" -p portainer_agent -f compose.yaml up -d) || return 1
+    _portainer_deploy_staged_compose "Portainer Agent" "portainer_agent" "$agent_dir" "$stage_dir" "$ts" "${COMPOSE[@]}" || return 1
 
     host_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
     [ -z "$host_ip" ] && host_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"

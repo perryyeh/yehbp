@@ -1,4 +1,5 @@
 """Repository contracts previously checked by temporary review probes."""
+import hashlib
 from pathlib import Path
 import re
 import unittest
@@ -23,6 +24,35 @@ class RepositoryConsistencyTests(unittest.TestCase):
         documented = set(re.findall(r'^\| (\d+)\s*(?:\||/)', table, re.M))
         self.assertTrue(entries, 'no menu entries found')
         self.assertEqual(entries, documented)
+
+    def test_asset_ref_defaults_to_main(self):
+        source = (REPO / 'install.sh').read_text()
+        self.assertRegex(
+            source,
+            re.compile(r'^YEHBP_ASSET_REF="\$\{YEHBP_ASSET_REF:-main\}"$', re.M),
+        )
+
+    def test_expected_asset_sha256_manifest_matches_repo_files(self):
+        source = (REPO / 'install.sh').read_text()
+        block = source.split('yehbp_expected_asset_sha256()', 1)[1].split('}', 1)[0]
+        entries = re.findall(
+            r'^\s*(assets/[^\s\)]+)\)\s+printf\s+\'%s\\n\'\s+"([0-9a-fA-F]{64})"\s*;;',
+            block,
+            re.M,
+        )
+        self.assertGreaterEqual(len(entries), 12, 'expected at least 12 pinned assets')
+        seen = set()
+        for rel, expected in entries:
+            self.assertNotIn(rel, seen, f'duplicate manifest entry: {rel}')
+            seen.add(rel)
+            asset_path = REPO / rel
+            self.assertTrue(asset_path.is_file(), f'missing asset file: {rel}')
+            actual = hashlib.sha256(asset_path.read_bytes()).hexdigest()
+            self.assertEqual(
+                actual.lower(),
+                expected.lower(),
+                f'SHA-256 mismatch for {rel}: manifest={expected} actual={actual}',
+            )
 
 
 if __name__ == '__main__':

@@ -27,6 +27,7 @@ import argparse
 import datetime
 import hashlib
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -48,7 +49,9 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 5142
 PLAYLIST_CHECK_SECONDS = 300
 DEFAULT_EPG_REFRESH = 3600
-HOST_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,253}(?::[0-9]{1,5})?$")
+HOST_VALUE = re.compile(
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|[A-Za-z0-9]|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?$"
+)
 
 
 def norm_key(value):
@@ -92,8 +95,6 @@ def header_sources(header, source=""):
             continue
         if base and urllib.parse.urlsplit(item).scheme not in ("http", "https"):
             sources.append(str((Path(base).parent / item).resolve()))
-        elif base and "://" in base:
-            sources.append(urllib.parse.urljoin(base, item))
         else:
             sources.append(item)
     return sources
@@ -220,6 +221,7 @@ def parse_epg_date(value, today):
 class EpgIndex:
     def __init__(self):
         self.by_key = {}
+        self._seen_slots = {}
         self.channel_count = 0
         self.programme_count = 0
         self.errors = []
@@ -227,6 +229,7 @@ class EpgIndex:
     def add_xml(self, payload, tz):
         count = 0
         names = {}
+        raw_programmes = []
         for _event, elem in ET.iterparse(payload, events=("end",)):
             if elem.tag == "channel":
                 channel_id = elem.get("id") or ""
@@ -236,7 +239,10 @@ class EpgIndex:
                     if (node.text or "").strip()
                 ]
                 if channel_id:
-                    names[channel_id] = displays
+                    existing = names.setdefault(channel_id, [])
+                    for display in displays:
+                        if display not in existing:
+                            existing.append(display)
                 elem.clear()
             elif elem.tag == "programme":
                 start = parse_xmltv_time(elem.get("start"))
@@ -245,19 +251,28 @@ class EpgIndex:
                 desc = (elem.findtext("desc") or "").strip()
                 channel = elem.get("channel") or ""
                 if start and stop and title and channel and stop > start:
-                    item = (start, stop, title, desc)
-                    origin = names.get(channel, [])
-                    primary = norm_key(origin[0]) if origin else norm_key(channel)
-                    if primary:
-                        bucket = self.by_key.setdefault(primary, [])
-                        if not any(existing[0] == start and existing[1] == stop for existing in bucket):
-                            bucket.append(item)
+                    raw_programmes.append((channel, (start, stop, title, desc)))
                     count += 1
                 elem.clear()
+        touched = set()
+        for channel, item in raw_programmes:
+            start, stop, _title, _desc = item
+            slot = (start, stop)
+            target_keys = []
+            for raw_key in (channel, *names.get(channel, ())):
+                key = norm_key(raw_key)
+                if key and key not in target_keys:
+                    target_keys.append(key)
+            for key in target_keys:
+                seen = self._seen_slots.setdefault(key, set())
+                if slot not in seen:
+                    seen.add(slot)
+                    self.by_key.setdefault(key, []).append(item)
+                    touched.add(key)
         self.channel_count += len(names)
         self.programme_count += count
-        for key, items in self.by_key.items():
-            items.sort(key=lambda item: (item[0], item[1], item[2]))
+        for key in touched:
+            self.by_key[key].sort(key=lambda item: (item[0], item[1], item[2]))
         return count
 
 
@@ -291,7 +306,7 @@ def build_epg(sources, cache, tz, timeout=30):
                 temporary.unlink(missing_ok=True)
                 raise
             os.replace(temporary, path)
-            if added == 0 and b"<programme" not in payload[:4096] and b"<programme" not in payload:
+            if added == 0 and b"<programme" not in payload:
                 errors.append(url + ": XMLTV contained no programmes")
         except (OSError, urllib.error.URLError, ET.ParseError, ValueError) as exc:
             cached = cache / (hashlib.sha256(url.encode("utf-8")).hexdigest() + ".xml")
@@ -347,8 +362,25 @@ def request_public_base(host_header, explicit_base):
     host = (host_header or "").strip()
     if not host or len(host) > 255 or not HOST_VALUE.fullmatch(host):
         raise ValueError("invalid host")
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            raise ValueError("invalid host")
+        addr = host[1:end]
+        rest = host[end + 1:]
+        try:
+            ipaddress.IPv6Address(addr)
+        except ValueError as exc:
+            raise ValueError("invalid host") from exc
+        if rest:
+            if not rest.startswith(":"):
+                raise ValueError("invalid host")
+            port = rest[1:]
+            if not port.isdigit() or not 0 < int(port) <= 65535:
+                raise ValueError("invalid host")
+        return "http://" + host
     hostname, separator, port = host.rpartition(":")
-    if separator and (not port.isdigit() or int(port) > 65535):
+    if separator and (not port.isdigit() or not 0 < int(port) <= 65535):
         raise ValueError("invalid host")
     if separator and hostname.endswith("."):
         raise ValueError("invalid host")
@@ -408,10 +440,10 @@ class Bridge:
         return True
 
     def refresh_playlist(self):
-        self.reload_m3u()
+        return self.reload_m3u()
 
     def refresh_epg(self):
-        self.reload_epg()
+        return self.reload_epg()
 
     def refresh_loop(self):
         playlist_due = time.monotonic() + PLAYLIST_CHECK_SECONDS
@@ -424,10 +456,17 @@ class Bridge:
             now = time.monotonic()
             if now >= playlist_due:
                 playlist_due = now + PLAYLIST_CHECK_SECONDS
+                changed = False
                 try:
-                    self.refresh_playlist()
+                    changed = bool(self.refresh_playlist())
                 except (OSError, urllib.error.URLError, ValueError) as exc:
                     print("playlist refresh failed: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+                if changed:
+                    try:
+                        if self.reload_epg():
+                            epg_due = now + self.refresh_seconds
+                    except (OSError, urllib.error.URLError, ValueError) as exc:
+                        print("epg refresh failed: %s" % type(exc).__name__, file=sys.stderr, flush=True)
             if now >= epg_due:
                 epg_due = now + self.refresh_seconds
                 try:
@@ -461,7 +500,8 @@ class Bridge:
                     urllib.parse.quote(segment, safe=""),
                     urllib.parse.quote(channel["name"], safe=""),
                 )
-                rows.append("%s,%s%s" % (channel["name"], origin, path))
+                display_name = channel["name"].replace(",", "，")
+                rows.append("%s,%s%s" % (display_name, origin, path))
         return "\n".join(rows) + "\n"
 
     def lookup(self, index, group, name):
@@ -478,7 +518,10 @@ class Bridge:
         with self.lock:
             channels = [
                 channel for channel in self.channels
-                if channel["name"] == name or channel["tvg_name"] == name or channel["tvg_id"] == name
+                if channel["name"] == name
+                or channel["name"].replace(",", "，") == name
+                or channel["tvg_name"] == name
+                or channel["tvg_id"] == name
             ]
             index = self.epg
             errors = list(self.epg.errors)
@@ -519,7 +562,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(payload)
+        if self.command != "HEAD":
+            self.wfile.write(payload)
 
     def send_text(self, text, content_type, status=200):
         self.send_bytes(text.encode("utf-8"), content_type, status)
@@ -530,6 +574,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+
+    def do_HEAD(self):
+        self.do_GET()
 
     def do_GET(self):
         bridge = self.server.bridge  # type: ignore[attr-defined]
@@ -593,7 +640,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_text("not found\n", "text/plain; charset=utf-8", 404)
             return
         channel = bridge.lookup(index, raw_segments[3], name)
-        if channel is None or kind not in ("c", "PLTV", "TVOD"):
+        if channel is None:
             self.send_text("not found\n", "text/plain; charset=utf-8", 404)
             return
         playseek = (query.get("playseek") or [""])[0]

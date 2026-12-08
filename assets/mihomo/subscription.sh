@@ -388,11 +388,17 @@ mihomo_subscription_run_update() {
 }
 
 mihomo_subscription_add_or_replace() {
-  local url hours apply_template backup conf existing_url existing_hours existing_apply apply_template_default
+  local url hours apply_template backup legacy_backup conf existing_url existing_hours existing_apply apply_template_default
   mihomo_subscription_select_target || return $?
   mihomo_subscription_enable_runtime || return 1
   mihomo_subscription_install_scheduler || return 1
-  backup="$MIHOMO_SUBSCRIPTION_DIR/config.macvlan.backup.yaml"
+  if [ "$MIHOMO_SUBSCRIPTION_MODE" = "host" ]; then
+    backup="$MIHOMO_SUBSCRIPTION_DIR/config.host.backup.yaml"
+    legacy_backup="$MIHOMO_SUBSCRIPTION_DIR/config.macvlan.backup.yaml"
+  else
+    backup="$MIHOMO_SUBSCRIPTION_DIR/config.macvlan.backup.yaml"
+    legacy_backup=""
+  fi
   conf="$MIHOMO_SUBSCRIPTION_DIR/subscription.conf"
 
   existing_url=""
@@ -432,7 +438,7 @@ mihomo_subscription_add_or_replace() {
     *) echo "❌ 请输入 y 或 n。"; return 1 ;;
   esac
 
-  if [ ! -f "$backup" ]; then
+  if [ ! -f "$backup" ] && { [ -z "$legacy_backup" ] || [ ! -f "$legacy_backup" ]; }; then
     cp "$MIHOMO_SUBSCRIPTION_DIR/config.yaml" "$backup" || return 1
     chmod 0600 "$backup"
     echo "✅ 已保存本地配置备份：$backup"

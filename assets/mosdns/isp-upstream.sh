@@ -55,8 +55,23 @@ mosdns_add_isp_upstream() {
         echo "❌ 模板占位或国内入口缺失/重复，取消修改" >&2
         return 1
     fi
-    local status=0
-    cat "$tmp_dns" > "$dir/dns.yaml" && cat "$tmp_config" > "$dir/config.yaml" || status=1
-    rm -f "$tmp_dns" "$tmp_config"
+    local bak_dns bak_config status=0
+    bak_dns="$(mktemp "$dir/.isp-dns-bak.XXXXXX")" || { rm -f "$tmp_dns" "$tmp_config"; return 1; }
+    bak_config="$(mktemp "$dir/.isp-config-bak.XXXXXX")" || { rm -f "$tmp_dns" "$tmp_config" "$bak_dns"; return 1; }
+    if ! cp -p "$dir/dns.yaml" "$bak_dns" || ! cp -p "$dir/config.yaml" "$bak_config"; then
+        rm -f "$tmp_dns" "$tmp_config" "$bak_dns" "$bak_config"
+        echo "❌ 无法备份原配置文件，取消修改" >&2
+        return 1
+    fi
+
+    if ! cat "$tmp_dns" > "$dir/dns.yaml"; then
+        cat "$bak_dns" > "$dir/dns.yaml" 2>/dev/null || cp -p "$bak_dns" "$dir/dns.yaml" 2>/dev/null || true
+        status=1
+    elif ! cat "$tmp_config" > "$dir/config.yaml"; then
+        cat "$bak_dns" > "$dir/dns.yaml" 2>/dev/null || cp -p "$bak_dns" "$dir/dns.yaml" 2>/dev/null || true
+        cat "$bak_config" > "$dir/config.yaml" 2>/dev/null || true
+        status=1
+    fi
+    rm -f "$tmp_dns" "$tmp_config" "$bak_dns" "$bak_config"
     return "$status"
 }

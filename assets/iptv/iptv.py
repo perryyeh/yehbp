@@ -5,7 +5,6 @@ Protocol evidence: pcg562240/pcg-iptv shctiptv.py at
 38653f0bd722c4dececae434efa3593be97e8aca. That tree has no license;
 this implementation does not vendor its AES or client implementation.
 """
-import argparse
 import concurrent.futures
 import copy
 from contextlib import contextmanager
@@ -33,8 +32,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import quote, urlsplit
 import urllib.parse as urlparse
 import urllib.request as request
+
+auth = sys.modules[__name__]  # Internal namespace; single runtime file.
 
 DEFAULT_ORIGIN = 'http://222.68.208.73:7001'
 # Confirmed authentication hop, not an entire ISP subnet. Additional destinations
@@ -455,7 +457,6 @@ def local_ipv4(interface):
 
 
 # Portal metadata protocol; independent implementation, no programme EPG requests.
-PORTAL_ORIGINS = {'http://218.83.165.50:8084', 'http://218.83.165.36:8084'}
 CATEGORIES = [('000406',''), ('000406','tvod'), ('00040A',''), ('000403',''),
               ('000404',''), ('000404','tvod'), ('000405',''), ('000408',''),
               ('000409',''), ('000401',''), ('00040B',''), ('00040B','tvod')]
@@ -653,21 +654,6 @@ def resolve_names(rows, directory=None, config=None):
 
 
 
-#!/usr/bin/env python3
-"""Private, instance-scoped Shanghai Telecom IPTV CLI."""
-import argparse
-import getpass
-import ipaddress
-import json
-import os
-from pathlib import Path
-import re
-import stat
-import sys
-import tempfile
-from urllib.parse import urlsplit, quote
-auth = sys.modules[__name__]  # Internal namespace; single runtime file.
-
 SEEK = '${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}'
 
 
@@ -713,13 +699,19 @@ def render_xmltv(rows, directory, programmes):
     selected = guide_rows(rows, directory)
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv source-info-name="Shanghai Telecom IPTV">']
     seen = set()
-    for row, _item in selected:
+    for row, item in selected:
         channel_id = text(row.get('ChannelID'))
         if not channel_id or channel_id in seen:
             continue
         seen.add(channel_id)
         own = row.get('ChannelName')
-        name = text(own) if own not in (None, '', 'null') else channel_id
+        portal_name = item.get('name') if isinstance(item, dict) else None
+        if own not in (None, '', 'null'):
+            name = text(own)
+        elif isinstance(portal_name, str) and portal_name and portal_name != 'null':
+            name = text(portal_name)
+        else:
+            name = channel_id
         lines.append('  <channel id="%s"><display-name lang="zh">%s</display-name></channel>' % (
             xml_text(channel_id), xml_text(name)))
     for row, _item in selected:
@@ -976,7 +968,7 @@ def playlist_body(rows, c, directory=None, header='#EXTM3U', resolutions=None, a
     names, _ = resolve_names(rows, directory, c)
     rules = name_cleanup_rules(c)
     names = [clean_display_name(name, rules) for name in names]
-    written, counts = 0, dict(excluded_id=0, excluded_height=0, excluded_name=0, kept=0)
+    counts = dict(excluded_id=0, excluded_height=0, excluded_name=0, kept=0)
     kept = []
     for row, name in zip(rows, names):
         if not isinstance(row, dict): raise auth.SafeError('无效频道记录')
@@ -986,7 +978,6 @@ def playlist_body(rows, c, directory=None, header='#EXTM3U', resolutions=None, a
         counts[decision] += 1
         if decision != 'kept':
             continue
-        written += 1
         kept.append((row, name, channel_id))
     for row, name, channel_id in ordered_entries(kept, rules):
         replay = replay_url(row.get('TimeShiftURL'), c)
@@ -1279,18 +1270,44 @@ def which_probe():
     return None, None
 
 
-def _reap_probe(expired, started_group):
-    process = getattr(expired, 'process', None) if started_group else None
-    if process is None or process.poll() is not None:
+def _reap_probe(process):
+    if process is None:
         return
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            try:
+                process.kill()
+            except OSError:
+                pass
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
-        return
+        process.communicate(timeout=2)
+    except (subprocess.TimeoutExpired, OSError):
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        try:
+            process.wait(timeout=1)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+
+def _run_probe_command(command, timeout, runner=None):
+    if runner is not None:
+        return runner(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      timeout=timeout, check=False, start_new_session=False)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
     try:
-        process.wait(timeout=2)
+        stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        return
+        _reap_probe(process)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def probe_fact(url, now, runner=None):
@@ -1301,8 +1318,6 @@ def probe_fact(url, now, runner=None):
                  field_order=None, playable=None)
     if tool is None:
         return empty
-    if runner is None:
-        runner = subprocess.run
     if tool == 'ffprobe':
         # Do not pin v:0. A leading HEVC program can advertise codec with 0x0
         # while a later video stream carries the real SPS dimensions.
@@ -1316,10 +1331,8 @@ def probe_fact(url, now, runner=None):
         command = [binary, '-hide_banner', '-nostdin', '-loglevel', 'info', '-rw_timeout', '8000000',
                    '-probesize', '5000000', '-analyzeduration', '5000000', '-i', url]
     try:
-        result = runner(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        timeout=PROBE_TIMEOUT, check=False, start_new_session=(runner is subprocess.run))
-    except subprocess.TimeoutExpired as expired:
-        _reap_probe(expired, runner is subprocess.run)
+        result = _run_probe_command(command, PROBE_TIMEOUT, runner=runner)
+    except subprocess.TimeoutExpired:
         return dict(empty, status='timeout')
     except OSError:
         return dict(empty, status='error')
@@ -1388,10 +1401,8 @@ def _ffmpeg_decode_one(binary, url, index, runner, empty):
                '-probesize', '5000000', '-analyzeduration', '5000000',
                '-i', url, '-map', '0:v:%d' % index, '-frames:v', '1', '-f', 'null', '-']
     try:
-        result = runner(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        timeout=PROBE_TIMEOUT, check=False, start_new_session=(runner is subprocess.run))
-    except subprocess.TimeoutExpired as expired:
-        _reap_probe(expired, runner is subprocess.run)
+        result = _run_probe_command(command, PROBE_TIMEOUT, runner=runner)
+    except subprocess.TimeoutExpired:
         return dict(empty, status='timeout')
     except OSError:
         return None
@@ -1609,16 +1620,7 @@ def refresh_epg(paths, now=None):
 
 
 def publish_playlist(paths, destination):
-    guide = epg_path(paths)
-    if destination is not None and destination.parent != paths[0] and auth.regular(guide, missing=True):
-        copy = destination.parent / 'epg.xml'
-        if ensure_output_dir(destination):
-            try:
-                protected_export(copy, paths)
-                atomic_text(copy, guide.read_text())
-            except OSError:
-                print('节目单副本写入失败。原节目单在：' + str(guide.resolve()), file=sys.stderr)
-    convert(paths, destination=destination)
+    convert(paths, destination=destination, copy_epg=True)
 
 
 def export_path(value, directory):
@@ -1671,7 +1673,7 @@ def protected_export(export, paths):
         raise SafeError('导出不能覆盖配置、源数据、其他实例或脚本')
 
 
-def convert(paths, destination=None):
+def convert(paths, destination=None, copy_epg=False):
     d, config, source, output = paths
     with auth.lock(d, '.iptv.lock'):
         c = load(config)
@@ -1690,13 +1692,18 @@ def convert(paths, destination=None):
         shown = output.resolve()
         export_skipped = False
         if destination is not None and destination.resolve() != output.resolve():
+            output_basename(destination.name)
+            protected_export(destination, paths)
+            guide = epg_path(paths)
+            guide_copy = None
+            if copy_epg and destination.parent != paths[0] and auth.regular(guide, missing=True):
+                guide_copy = destination.parent / 'epg.xml'
+                protected_export(guide_copy, paths)
             if not ensure_output_dir(destination):
                 export_skipped = True
                 print('新建目录失败，未导出播放列表。原播放列表在：' + str(output.resolve()))
             else:
                 try:
-                    output_basename(destination.name)
-                    protected_export(destination, paths)
                     atomic_text(destination, text_value)
                     shown = destination.resolve()
                 except SafeError:
@@ -1704,6 +1711,11 @@ def convert(paths, destination=None):
                 except OSError:
                     print('导出写入失败。原播放列表在：' + str(output.resolve()), file=sys.stderr)
                     raise SafeError('导出写入失败。原播放列表在：' + str(output.resolve())) from None
+                if guide_copy is not None:
+                    try:
+                        atomic_text(guide_copy, guide.read_text())
+                    except OSError:
+                        print('节目单副本写入失败。原节目单在：' + str(guide.resolve()), file=sys.stderr)
         if not export_skipped:
             print('本次生成的播放列表在：' + str(shown))
         _, counts = resolve_names(rows, directory, c)
@@ -1726,15 +1738,16 @@ def refresh_after_fetch(paths, now=None, runner=None):
 
 
 def manual_resolution(paths, now=None, runner=None):
-    c = load(paths[1])
-    if auth.regular(paths[2], missing=True) is None:
-        raise SafeError('缺少catchup.json；请先执行run或带身份参数获取频道')
-    rows = auth.read_json(paths[2])
-    if not isinstance(rows, list) or not rows:
-        raise SafeError('原始频道数组为空或无效')
-    targets, value = refresh_resolutions(paths, rows, c, now=now, force=True, runner=runner)
-    print_resolution_summary(targets, value, unique_source_count(rows, c))
-    return targets
+    with auth.lock(paths[0], '.iptv.lock'):
+        c = load(paths[1])
+        if auth.regular(paths[2], missing=True) is None:
+            raise SafeError('缺少catchup.json；请先执行run或带身份参数获取频道')
+        rows = auth.read_json(paths[2])
+        if not isinstance(rows, list) or not rows:
+            raise SafeError('原始频道数组为空或无效')
+        targets, value = refresh_resolutions(paths, rows, c, now=now, force=True, runner=runner)
+        print_resolution_summary(targets, value, unique_source_count(rows, c))
+        return targets
 
 
 COMMANDS = ('configure', 'fetch', 'convert', 'run', 'epg', 'resolution')
@@ -1809,25 +1822,6 @@ def save_fields(paths, values):
         atomic_json(paths[1], c)
 
 
-def key_value_main(argv):
-    values = parse_pairs(argv)
-    configuring = bool(FIELDS & values.keys())
-    location = values.pop('config', None)
-    output_value = values.pop('output', None)
-    if location is None:
-        if not values.get('interface'): raise SafeError('首次省略config时必须明确提供interface')
-        location = values['interface']
-        if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}', location) or location in ('.', '..'):
-            raise SafeError('接口名称无效')
-    paths = config_paths(config_directory(location))
-    if configuring:
-        save_fields(paths, values)
-        fetch(paths)
-    destination = export_path(output_value, paths[0]) if output_value is not None else None
-    publish_playlist(paths, destination)
-    return 0
-
-
 def reject_retired(argv):
     retired = {
         '--config-dir': '请改用 config=tel',
@@ -1882,7 +1876,7 @@ def main(argv=None):
         output_value = values.pop('output', None)
         filter_value = values.pop('filter', None)
         if command == 'convert' and not argv:
-            raise SafeError('请提供 config=tel；首次示例：' + usage().splitlines()[-3].strip())
+            raise SafeError('请提供 config=tel；首次示例：' + usage().splitlines()[1].strip())
         if location is None:
             if command != 'convert' or not values.get('interface'):
                 raise SafeError('请提供 config=目录；仅首次全参数可省略config并用interface作目录名')

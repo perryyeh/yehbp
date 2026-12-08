@@ -37,10 +37,15 @@ def image_reference(ref):
     return repo, tag
 
 
+def validate_digest(digest):
+    if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+        raise ValueError('unsupported digest: ' + str(digest))
+    return digest
+
+
 def verify(path, digest):
-    algorithm, expected = digest.split(':', 1)
-    if algorithm != 'sha256' or not re.fullmatch(r'[0-9a-f]{64}', expected):
-        raise ValueError('unsupported digest')
+    validate_digest(digest)
+    _, expected = digest.split(':', 1)
     h = hashlib.sha256()
     with open(path, 'rb') as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
@@ -49,8 +54,16 @@ def verify(path, digest):
         raise ValueError('registry content digest mismatch: ' + digest)
 
 
+def normalize_repo_tag(image, tag):
+    _, sep, suffix = image.rpartition(':')
+    if sep and '/' not in suffix:
+        return image
+    return image + ':' + tag
+
+
 def pull(proxy, image, output, platform):
     repo, tag = image_reference(image)
+    repo_tag = normalize_repo_tag(image, tag)
     os_name, arch, *variant = platform.split('/')
     if os_name != 'linux' or not arch:
         raise ValueError('unsupported Docker platform: ' + platform)
@@ -63,6 +76,7 @@ def pull(proxy, image, output, platform):
             # -q ignores ~/.curlrc; --noproxy "" overrides NO_PROXY and
             # --proxy socks5h resolves registry/CDN hosts on the proxy.
             cmd = ['curl', '-q', '-fsSL', '--retry', '2', '--connect-timeout', '10',
+                   '--speed-limit', '1024', '--speed-time', '30', '--max-time', '600',
                    '--proxy', proxy, '--noproxy', '', '-o', str(dest)]
             if authenticated:
                 cmd += ['-K', str(auth_file)]
@@ -94,7 +108,7 @@ def pull(proxy, image, output, platform):
                         and (not variant or entry.get('platform', {}).get('variant') == variant[0])]
             if not matching:
                 raise ValueError('no matching image platform: ' + platform)
-            digest = matching[0]['digest']
+            digest = validate_digest(matching[0]['digest'])
             fetch(base + '/manifests/' + digest, manifest_file)
             verify(manifest_file, digest)
             manifest = json.loads(manifest_file.read_text())
@@ -102,11 +116,16 @@ def pull(proxy, image, output, platform):
             raise ValueError('unsupported image manifest')
         parts = [manifest['config']] + manifest['layers']
         paths = []
+        downloaded = {}
         for idx, part in enumerate(parts):
-            digest = part['digest']
+            digest = validate_digest(part['digest'])
+            if digest in downloaded:
+                paths.append(downloaded[digest])
+                continue
             path = work / ('part-' + str(idx))
             fetch(base + '/blobs/' + digest, path)
             verify(path, digest)
+            downloaded[digest] = path
             paths.append(path)
         config = json.loads(paths[0].read_text())
         if config.get('os') != os_name or config.get('architecture') != arch:
@@ -119,7 +138,7 @@ def pull(proxy, image, output, platform):
                              'application/vnd.oci.image.layer.v1.tar'):
                 raise ValueError('unsupported layer media type: ' + media)
             layer_names.append('layer-' + str(idx) + ('.tar.gz' if media.endswith('gzip') else '.tar'))
-        descriptor = [{'Config': 'config.json', 'RepoTags': [image], 'Layers': layer_names}]
+        descriptor = [{'Config': 'config.json', 'RepoTags': [repo_tag], 'Layers': layer_names}]
         staged = work / 'image.tar'
         with tarfile.open(staged, 'w') as archive:
             data = json.dumps(descriptor).encode()

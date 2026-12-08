@@ -306,18 +306,33 @@ install_docker() {
 
     sudo install -m 0755 -d /etc/apt/keyrings
 
+    local gpg_url="" repo_line="" tmp_gpg=""
     if [[ "$ID" == "debian" ]]; then
-        yehbp_curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-        sudo chmod a+r /etc/apt/keyrings/docker.asc
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-
+        gpg_url="https://download.docker.com/linux/debian/gpg"
+        repo_line="deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable"
     elif [[ "$ID" == "ubuntu" ]]; then
-        yehbp_curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-        sudo chmod a+r /etc/apt/keyrings/docker.asc
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-
+        gpg_url="https://download.docker.com/linux/ubuntu/gpg"
+        repo_line="deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable"
     else
         echo "当前系统 $ID 不在支持范围内，请手动安装 Docker。"
+        [ -z "$upgrade_inventory" ] || rm -f -- "$upgrade_inventory"
+        return 1
+    fi
+
+    tmp_gpg="$(mktemp)" || {
+        [ -z "$upgrade_inventory" ] || rm -f -- "$upgrade_inventory"
+        return 1
+    }
+    if ! yehbp_curl -fsSL "$gpg_url" -o "$tmp_gpg" || ! sudo tee /etc/apt/keyrings/docker.asc < "$tmp_gpg" > /dev/null; then
+        rm -f -- "$tmp_gpg"
+        [ -z "$upgrade_inventory" ] || rm -f -- "$upgrade_inventory"
+        echo "❌ 下载或写入 Docker GPG 密钥失败。"
+        return 1
+    fi
+    rm -f -- "$tmp_gpg"
+    if ! sudo chmod a+r /etc/apt/keyrings/docker.asc || ! printf '%s\n' "$repo_line" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null; then
+        [ -z "$upgrade_inventory" ] || rm -f -- "$upgrade_inventory"
+        echo "❌ 写入 Docker APT 源配置失败。"
         return 1
     fi
 
@@ -358,9 +373,10 @@ install_docker() {
 
 restore_docker_compose_project() {
     local rc root_dir dir compose_file file choice confirm running_names container_id container_name container_image working_dir
+    local project_name config_files cf all_exist
     local i index
-    local -a project_dirs=() compose_files=() compose_names=() COMPOSE=()
-    local -a running_dirs=() running_files=() running_names_list=() running_images=()
+    local -a project_dirs=() compose_files=() compose_names=() COMPOSE=() pargs=() fargs=() cf_list=()
+    local -a running_dirs=() running_files=() running_names_list=() running_images=() running_projects=() running_config_files=()
 
     echo "🔄 恢复/启动 Docker Compose 容器"
     if [ "${EUID:-$(id -u)}" -ne 0 ]; then
@@ -381,12 +397,32 @@ restore_docker_compose_project() {
         [ -n "$container_id" ] || continue
         working_dir="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container_id" 2>/dev/null || true)"
         [ -n "$working_dir" ] && [ "$working_dir" != "<no value>" ] && [ -d "$working_dir" ] || continue
-        compose_file="$(find_standard_compose_file "$working_dir" || true)"
-        [ -n "$compose_file" ] || continue
+        project_name="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$container_id" 2>/dev/null || true)"
+        [ "$project_name" != "<no value>" ] || project_name=""
+        config_files="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container_id" 2>/dev/null || true)"
+        [ "$config_files" != "<no value>" ] || config_files=""
+
+        compose_file=""
+        if [ -n "$config_files" ]; then
+            all_exist=1
+            IFS=',' read -r -a cf_list <<< "$config_files"
+            for cf in "${cf_list[@]}"; do
+                [ -n "$cf" ] && [ -f "$cf" ] || { all_exist=0; break; }
+            done
+            if [ "$all_exist" -ne 1 ]; then
+                config_files=""
+            fi
+        fi
+        if [ -z "$config_files" ]; then
+            compose_file="$(find_standard_compose_file "$working_dir" || true)"
+            [ -n "$compose_file" ] || continue
+        fi
         running_dirs+=("$working_dir")
         running_files+=("$compose_file")
         running_names_list+=("$container_name")
         running_images+=("$container_image")
+        running_projects+=("$project_name")
+        running_config_files+=("$config_files")
     done < <(docker ps --format '{{.ID}}\t{{.Names}}\t{{.Image}}' | sort -f -t $'\t' -k2,2)
 
     if [ ${#running_dirs[@]} -gt 0 ]; then
@@ -402,10 +438,14 @@ restore_docker_compose_project() {
     read -r -p "请输入要操作的序号: " choice
     [ -n "$choice" ] && [ "$choice" != "0" ] || return 0
 
+    project_name=""
+    config_files=""
     if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#running_dirs[@]}" ]; then
         index=$((choice - 1))
         dir="${running_dirs[$index]}"
         compose_file="${running_files[$index]}"
+        project_name="${running_projects[$index]}"
+        config_files="${running_config_files[$index]}"
     elif [[ "$choice" =~ ^[Mm]$ ]]; then
         select_dockerapps_dir "Docker Compose 项目" "恢复/启动"
         rc=$?
@@ -449,13 +489,23 @@ restore_docker_compose_project() {
         return 1
     fi
 
-    echo "🔎 校验 Compose 配置：$dir/$compose_file"
-    (cd "$dir" && "${COMPOSE[@]}" -f "$compose_file" config >/dev/null) || {
+    [ -n "$project_name" ] && pargs=(-p "$project_name")
+    if [ -n "$config_files" ]; then
+        IFS=',' read -r -a cf_list <<< "$config_files"
+        for cf in "${cf_list[@]}"; do
+            [ -n "$cf" ] && fargs+=(-f "$cf")
+        done
+        echo "🔎 校验 Compose 配置：$config_files"
+    else
+        fargs=(-f "$compose_file")
+        echo "🔎 校验 Compose 配置：$dir/$compose_file"
+    fi
+    (cd "$dir" && "${COMPOSE[@]}" "${pargs[@]}" "${fargs[@]}" config >/dev/null) || {
         echo "❌ Compose 配置校验失败，未变更容器。"
         return 1
     }
 
-    running_names="$(cd "$dir" && "${COMPOSE[@]}" -f "$compose_file" ps -q 2>/dev/null | while IFS= read -r container_id; do
+    running_names="$(cd "$dir" && "${COMPOSE[@]}" "${pargs[@]}" "${fargs[@]}" ps -q 2>/dev/null | while IFS= read -r container_id; do
         [ -n "$container_id" ] || continue
         docker inspect -f '{{if .State.Running}}{{.Name}}{{end}}' "$container_id" 2>/dev/null | sed 's#^/##'
     done)"
@@ -465,16 +515,16 @@ restore_docker_compose_project() {
         echo "⚠️ 强制重建会停止并重新创建该项目全部服务，服务将短暂中断。"
         read -r -p "是否强制重新构建？[y/N]: " confirm
         [[ "$confirm" =~ ^[Yy]$ ]] || { echo "ℹ️ 已取消。"; return 0; }
-        (cd "$dir" && yehbp_prefetch_compose_images "${COMPOSE[@]}" -f "$compose_file") || return 1
-        (cd "$dir" && yehbp_compose_up "${COMPOSE[@]}" -f "$compose_file" up -d --no-build --force-recreate)
+        (cd "$dir" && yehbp_prefetch_compose_images "${COMPOSE[@]}" "${pargs[@]}" "${fargs[@]}") || return 1
+        (cd "$dir" && yehbp_compose_up "${COMPOSE[@]}" "${pargs[@]}" "${fargs[@]}" up -d --no-build --force-recreate)
     else
         echo "▶️ 未检测到该项目的运行中容器，按当前 Compose/.env 创建/启动。"
-        (cd "$dir" && yehbp_prefetch_compose_images "${COMPOSE[@]}" -f "$compose_file") || return 1
-        (cd "$dir" && yehbp_compose_up "${COMPOSE[@]}" -f "$compose_file" up -d --no-build)
+        (cd "$dir" && yehbp_prefetch_compose_images "${COMPOSE[@]}" "${pargs[@]}" "${fargs[@]}") || return 1
+        (cd "$dir" && yehbp_compose_up "${COMPOSE[@]}" "${pargs[@]}" "${fargs[@]}" up -d --no-build)
     fi || { echo "❌ Compose 恢复/启动失败。"; return 1; }
 
-    echo "✅ Compose 项目已处理：$(basename "$dir")"
-    (cd "$dir" && "${COMPOSE[@]}" -f "$compose_file" ps) || true
+    echo "✅ Compose 项目已处理：${project_name:-$(basename "$dir")}"
+    (cd "$dir" && "${COMPOSE[@]}" "${pargs[@]}" "${fargs[@]}" ps) || true
 }
 
 # 只读识别本机 Docker。存储模式只看 docker info 的 DriverStatus
@@ -860,19 +910,36 @@ migrate_docker_datadir_openwrt() {
     [ -n "$current_root" ] || current_root="/opt/docker"
 
     echo "📌 OpenWrt Docker 当前目录：$current_root"
-    read -r -p "请输入迁移目标目录（例如 /data/docker；回车退出不迁移）: " new_root
+    IFS= read -r -p "请输入迁移目标目录（例如 /data/docker；回车退出不迁移）: " new_root
     [ -n "$new_root" ] || { echo "✅ 未输入路径，已退出迁移。"; return 0; }
-    new_root="${new_root%/}"
-
+    if [ -z "${new_root//[[:space:]]/}" ]; then
+        echo "❌ 目标目录不能为空白路径。"
+        return 1
+    fi
     case "$new_root" in
-        /|"$current_root"|"$current_root"/*)
-            echo "❌ 目标目录不能是当前 Docker 根目录或其子目录：$new_root"
+        /*) ;;
+        *)
+            echo "❌ 目标目录必须是绝对路径：$new_root"
             return 1
             ;;
     esac
+    if [[ "$new_root" =~ ^/+$ ]]; then
+        echo "❌ 目标目录不能是根目录：$new_root"
+        return 1
+    fi
+    new_root="${new_root%/}"
 
-    if [ ! -d "$(dirname "$new_root")" ]; then
-        echo "❌ 目标父目录不存在：$(dirname "$new_root")"
+    local current_real new_parent new_parent_real new_base new_resolved target_entries
+    if [ -d "$current_root" ]; then
+        current_real="$(CDPATH= cd -P -- "$current_root" 2>/dev/null && pwd -P)" || current_real="${current_root%/}"
+    else
+        current_real="${current_root%/}"
+    fi
+    [ -n "$current_real" ] || current_real="/"
+    current_root="$current_real"
+
+    if [ -L "$new_root" ]; then
+        echo "❌ 目标目录不能是符号链接：$new_root"
         return 1
     fi
     if [ -e "$new_root" ] && [ ! -d "$new_root" ]; then
@@ -880,13 +947,88 @@ migrate_docker_datadir_openwrt() {
         return 1
     fi
 
+    new_parent="$(dirname "$new_root")"
+    new_base="$(basename "$new_root")"
+    if [ ! -d "$new_parent" ]; then
+        echo "❌ 目标父目录不存在：$new_parent"
+        return 1
+    fi
+    if [ -d "$new_root" ]; then
+        new_resolved="$(CDPATH= cd -P -- "$new_root" 2>/dev/null && pwd -P)" || {
+            echo "❌ 无法解析迁移目标目录：$new_root"
+            return 1
+        }
+    else
+        new_parent_real="$(CDPATH= cd -P -- "$new_parent" 2>/dev/null && pwd -P)" || {
+            echo "❌ 无法解析目标父目录：$new_parent"
+            return 1
+        }
+        if [ -z "$new_base" ] || [ "$new_base" = "." ] || [ "$new_base" = ".." ]; then
+            echo "❌ 目标目录路径无效：$new_root"
+            return 1
+        fi
+        if [ "$new_parent_real" = "/" ]; then
+            new_resolved="/$new_base"
+        else
+            new_resolved="${new_parent_real}/${new_base}"
+        fi
+    fi
+    new_root="$new_resolved"
+
+    case "$new_root" in
+        /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/overlay|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|\
+        /bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib64/*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/*)
+            echo "❌ 目标目录为系统关键目录，已取消迁移：$new_root"
+            return 1
+            ;;
+    esac
+
+    if [ "$current_root" = "/" ] || [ "$new_root" = "$current_root" ] || \
+       [[ "$new_root" == "$current_root"/* ]] || [[ "$current_root" == "$new_root"/* ]]; then
+        echo "❌ 目标目录不能与当前 Docker 根目录相同或互为父子目录：$new_root"
+        return 1
+    fi
+
+    if [ -d "$new_root" ]; then
+        if ! target_entries="$(LC_ALL=C ls -Aq -- "$new_root")"; then
+            echo "❌ 无法读取目标目录，已取消迁移：$new_root"
+            return 1
+        fi
+        if [ -n "$target_entries" ]; then
+            echo "❌ 目标目录非空（包括隐藏文件），请选择独立的空目录：$new_root"
+            return 1
+        fi
+    fi
+
     read -r -p "将停止 dockerd、复制数据并更新 /etc/config/dockerd；确认继续？[y/N]: " confirm
     [[ "$confirm" =~ ^[Yy]$ ]] || { echo "ℹ️ 已取消迁移。"; return 0; }
+
+    _openwrt_dockerd_running() {
+        if command -v pidof >/dev/null 2>&1; then
+            pidof dockerd >/dev/null 2>&1
+            return $?
+        elif command -v pgrep >/dev/null 2>&1; then
+            pgrep -x dockerd >/dev/null 2>&1
+            return $?
+        fi
+        return 1
+    }
 
     /etc/init.d/dockerd stop || {
         echo "❌ 停止 dockerd 失败，未修改数据。"
         return 1
     }
+
+    local stop_wait=0
+    while _openwrt_dockerd_running; do
+        if [ "$stop_wait" -ge 30 ]; then
+            echo "❌ 等待 dockerd 进程完全退出超时（${stop_wait}s），未修改数据。"
+            /etc/init.d/dockerd start >/dev/null 2>&1 || true
+            return 1
+        fi
+        stop_wait=$((stop_wait + 1))
+        sleep 1
+    done
 
     mkdir -p "$new_root" || { /etc/init.d/dockerd start; return 1; }
     if [ -d "$current_root" ] && [ -n "$(ls -A "$current_root" 2>/dev/null || true)" ]; then
@@ -934,10 +1076,42 @@ migrate_docker_datadir_openwrt() {
 
     echo "❌ 迁移校验失败（等待 ${attempt}s）：Docker Root Dir = ${root_dir:-未知}；正在回滚。"
     /etc/init.d/dockerd stop >/dev/null 2>&1 || true
-    cp -a "$config_backup" /etc/config/dockerd
-    uci commit dockerd
-    rm -rf -- "$current_root"
-    [ -n "$old_backup" ] && [ -d "$old_backup" ] && mv "$old_backup" "$current_root"
+    stop_wait=0
+    while _openwrt_dockerd_running && [ "$stop_wait" -lt 30 ]; do
+        stop_wait=$((stop_wait + 1))
+        sleep 1
+    done
+    if _openwrt_dockerd_running; then
+        echo "❌ 回滚无法确认 dockerd 退出；保留所有数据与备份（${old_backup:-无} / $config_backup），请手动恢复。"
+        return 1
+    fi
+
+    cp -a "$config_backup" /etc/config/dockerd || true
+    uci commit dockerd || true
+
+    if [ -n "$old_backup" ] && [ -d "$old_backup" ] && [ ! -L "$old_backup" ]; then
+        local current_safe=1
+        case "$current_root" in
+            ""|/|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/overlay|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+                current_safe=0
+                ;;
+            /*) ;;
+            *) current_safe=0 ;;
+        esac
+        if [ "$current_safe" -eq 1 ] && [ ! -L "$current_root" ]; then
+            if [ -d "$current_root" ]; then
+                rm -rf -- "$current_root" || true
+            fi
+            if [ ! -e "$current_root" ] && [ ! -L "$current_root" ]; then
+                mv -- "$old_backup" "$current_root" || echo "⚠️ 无法移回旧目录，请手动检查：$old_backup"
+            else
+                echo "⚠️ 占位路径未能安全清理，保留旧备份：$old_backup"
+            fi
+        else
+            echo "⚠️ 当前目录路径未通过安全校验（$current_root），保留旧备份：$old_backup"
+        fi
+    fi
+
     /etc/init.d/dockerd start >/dev/null 2>&1 || true
     return 1
 }
