@@ -311,8 +311,7 @@ plugins:
       entry: sequence_main
       listen: ":53"
 '''
-SOURCE = (REPO / 'install.sh').read_text()
-OPTION = SOURCE.split('    # 运营商 DNS 可选；默认保持原阿里/腾讯行为。', 1)[1].split('    # 安装时先关闭规则自动处理', 1)[0]
+INSTALLERS = REPO / 'assets/docker-apps/installers.sh'
 
 
 class IspUpstreamTests(unittest.TestCase):
@@ -441,10 +440,12 @@ class IspUpstreamTests(unittest.TestCase):
                 self.assertIn('main config loaded', output)
 
     def run_option(self, answers, fail_download=False):
-        harness = '''
-download_yehbp_asset() { cp "$ASSET" "$2"; }
-run_option() {
-''' + OPTION + '\n}\nrun_option\n'
+        harness = f'''
+source "{INSTALLERS}"
+download_yehbp_asset() {{ cp "$ASSET" "$2"; }}
+enable_isp=""
+mosdns_prompt_isp_upstream "$WORK_DIR"
+'''
         if fail_download:
             harness = harness.replace('cp "$ASSET" "$2"', 'return 1')
         return subprocess.run(['bash', '-c', harness], input=answers, text=True,

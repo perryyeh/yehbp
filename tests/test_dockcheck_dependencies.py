@@ -4,13 +4,15 @@ import subprocess
 import unittest
 from pathlib import Path
 
-SOURCE = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+REPO = Path(__file__).resolve().parents[1]
+SOURCE = (REPO / "install.sh").read_text()
+DOCKCHECK_SOURCE = (REPO / "assets/docker-auto-update/manage.sh").read_text()
 
 
-def function(name):
-    start = SOURCE.index(name + "() {")
-    end = SOURCE.index("\n}", start) + 2
-    return SOURCE[start:end]
+def function(name, text=SOURCE):
+    start = text.index(name + "() {")
+    end = text.index("\n}", start) + 2
+    return text[start:end]
 
 
 class DockcheckDependenciesTest(unittest.TestCase):
@@ -97,10 +99,11 @@ command() {
         self.assertIn("未找到 apk 或 opkg", result.stdout)
 
     def test_dependency_helper_called_only_by_install(self):
+        combined = SOURCE + "\n" + DOCKCHECK_SOURCE
         calls = list(re.finditer(r"^\s+install_openwrt_dockcheck_dependencies \|\| return 1$",
-                                 SOURCE, re.MULTILINE))
+                                 combined, re.MULTILINE))
         self.assertEqual(len(calls), 1)
-        self.assertIn(calls[0].group(0), function("install_dockcheck_auto_update"))
+        self.assertIn(calls[0].group(0), function("install_dockcheck_auto_update", DOCKCHECK_SOURCE))
 
 
 if __name__ == "__main__":

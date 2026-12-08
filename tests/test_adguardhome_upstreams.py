@@ -6,11 +6,19 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-SOURCE = (REPO / "install.sh").read_text()
-HELPER = SOURCE.split("adguardhome_replace_upstreams() {", 1)[1].split("\ninstall_adguardhome() {", 1)[0]
-HELPER = "adguardhome_replace_upstreams() {" + HELPER
-FLOW = SOURCE.split("install_adguardhome() {", 1)[1].split("\n    # 2) 输入 AdGuardHome", 1)[0]
-FLOW = "install_adguardhome() {" + FLOW + '\nprintf "MODE=%s\\nMOSDNS=%s\\n" "$dns_mode" "$mosdns"\nprintf "UPSTREAM=%s\\n" "${adguard_upstreams[@]}"\n}\n'
+INSTALLERS = REPO / "assets/docker-apps/installers.sh"
+HELPER = f'source "{INSTALLERS}"\n'
+FLOW = (
+    f'source "{INSTALLERS}"\n'
+    'run_adguardhome_selection() {\n'
+    '    local dns_mode="" mosdns="" mosdns6=""\n'
+    '    local -a adguard_upstreams=()\n'
+    '    select_macvlan_or_exit || return $?\n'
+    '    adguardhome_select_upstreams || return $?\n'
+    '    printf "MODE=%s\\nMOSDNS=%s\\n" "$dns_mode" "$mosdns"\n'
+    '    printf "UPSTREAM=%s\\n" "${adguard_upstreams[@]}"\n'
+    '}\n'
+)
 FIXTURE = """dns:
   upstream_dns:
     - 10.0.1.119:53
@@ -92,7 +100,7 @@ select_macvlan_or_exit() { return 0; }
 prompt_ipv4_last_octet() { printf 'MOSDNS_PROMPT\\n' >&2; printf '119\\n'; }
 calculate_ip_mac() { calculated_ip=192.0.2.119; calculated_ip6=fd00::119; }
 '''
-        return subprocess.run(["bash", "-c", mocks + FLOW + '\ninstall_adguardhome'],
+        return subprocess.run(["bash", "-c", mocks + FLOW + '\nrun_adguardhome_selection'],
                               input=answers, text=True, capture_output=True, timeout=10)
 
     def test_default_and_explicit_one_use_old_flow(self):
