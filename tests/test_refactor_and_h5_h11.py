@@ -486,8 +486,9 @@ class H9JournaldVolatileTests(unittest.TestCase):
         journal_dir.mkdir()
         (journal_dir / 'system.journal').write_text('old-logs')
 
-        # Override EUID check via copy in memory for unprivileged sandbox test.
-        src = INSTALL.read_text().replace('${EUID:-$(id -u)}', '0')
+        # Override EUID check via temp file so bash -c argv stays well under Linux MAX_ARG_STRLEN.
+        patched_install = root / 'install_patched.sh'
+        patched_install.write_text(INSTALL.read_text().replace('${EUID:-$(id -u)}', '0'))
         analyze_mock = (
             f'systemd-analyze() {{ printf "[Journal]\\nStorage={analyze_storage}\\n"; }}\n'
             if has_analyze else
@@ -495,7 +496,7 @@ class H9JournaldVolatileTests(unittest.TestCase):
         )
         code = f'''
 YEHBP_SOURCE_ONLY=1
-{src}
+source "{patched_install}"
 YEHBP_JOURNALD_CONF="{conf}"
 YEHBP_JOURNALD_DROPIN_DIR="{dropin_dir}"
 YEHBP_JOURNALD_PERSISTENT_DIR="{journal_dir}"
