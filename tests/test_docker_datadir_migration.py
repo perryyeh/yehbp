@@ -723,6 +723,8 @@ command() {
 }
 uci() { printf 'uci %s\n' "$*" >> "$LOG"; return 0; }
 sleep() { :; }
+pidof() { [ "$(cat "$STATE" 2>/dev/null)" != stopped ]; }
+pgrep() { [ "$(cat "$STATE" 2>/dev/null)" != stopped ]; }
 docker() {
     case "$1" in
         context)
