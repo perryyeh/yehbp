@@ -6,11 +6,14 @@ MOSDNS_CRON_RAW_BASE="${MOSDNS_CRON_RAW_BASE:-https://raw.githubusercontent.com/
 
 mosdns_http_get() {
     local url="$1" dst="$2"
-    if command -v yehbp_curl >/dev/null 2>&1; then
+    if command -v curl >/dev/null 2>&1 && declare -F yehbp_curl >/dev/null 2>&1; then
         yehbp_curl --connect-timeout 10 --max-time 60 -fsSL "$url" -o "$dst"
     elif command -v curl >/dev/null 2>&1; then
         command curl --connect-timeout 10 --max-time 60 -fsSL "$url" -o "$dst"
     else
+        if declare -F require_curl_for_configured_proxy >/dev/null 2>&1; then
+            require_curl_for_configured_proxy || return 1
+        fi
         wget -q -T 60 -O "$dst" "$url"
     fi
 }
@@ -22,25 +25,66 @@ mosdns_env_get() {
     printf '%s\n' "$value"
 }
 
-mosdns_env_set() {
-    local file="$1" key="$2" value="$3" tmp
-    [ -f "$file" ] || return 1
-    case "$value" in
-        0|1|2) ;;
-        *) return 1 ;;
-    esac
+mosdns_env_set_many() {
+    local file="$1" tmp pair key val pairs=""
+    shift
+    [ -f "$file" ] && [ "$#" -gt 0 ] || return 1
+    for pair in "$@"; do
+        key="${pair%%=*}"
+        val="${pair#*=}"
+        [ -n "$key" ] && [ "$key" != "$pair" ] || return 1
+        case "$val" in
+            0|1|2) ;;
+            *) return 1 ;;
+        esac
+        pairs="${pairs:+${pairs}|}${key}=${val}"
+    done
     tmp="$(mktemp "$(dirname "$file")/.mosdns-env.XXXXXX")" || return 1
-    if ! awk -v key="$key" -v value="$value" '
-        BEGIN { found = 0 }
-        $0 ~ "^" key "=" { print key "=" value; found = 1; next }
-        { print }
-        END { if (!found) print key "=" value }
+    cp -p "$file" "$tmp" 2>/dev/null || true
+    if ! awk -v pairs="$pairs" '
+        BEGIN {
+            n = split(pairs, lines, "|")
+            order_count = 0
+            for (i = 1; i <= n; i++) {
+                if (lines[i] == "") continue
+                pos = index(lines[i], "=")
+                k = substr(lines[i], 1, pos - 1)
+                v = substr(lines[i], pos + 1)
+                if (!(k in vals)) {
+                    order[++order_count] = k
+                }
+                vals[k] = v
+                seen[k] = 0
+            }
+        }
+        {
+            pos = index($0, "=")
+            if (pos > 0) {
+                k = substr($0, 1, pos - 1)
+                if (k in vals) {
+                    print k "=" vals[k]
+                    seen[k] = 1
+                    next
+                }
+            }
+            print
+        }
+        END {
+            for (i = 1; i <= order_count; i++) {
+                k = order[i]
+                if (!seen[k]) print k "=" vals[k]
+            }
+        }
     ' "$file" > "$tmp"; then
-        rm -f "$tmp"
+        rm -f -- "$tmp"
         return 1
     fi
-    cat "$tmp" > "$file" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp"
+    mv -f -- "$tmp" "$file" || { rm -f -- "$tmp"; return 1; }
+}
+
+mosdns_env_set() {
+    local file="$1" key="$2" value="$3"
+    mosdns_env_set_many "$file" "${key}=${value}"
 }
 
 mosdns_effective_my_mode() {
@@ -60,6 +104,17 @@ mosdns_effective_my_mode() {
     fi
 }
 
+mosdns_get_log_level() {
+    local file="$1"
+    [ -f "$file" ] || return 1
+    awk '
+        /^log:[[:space:]]*(#.*)?$/ { in_log = 1; next }
+        in_log && /^[^[:space:]#]/ { in_log = 0 }
+        in_log && /^[[:space:]]+level:[[:space:]]*/ { print $2; found = 1; exit }
+        END { if (!found) exit 1 }
+    ' "$file"
+}
+
 mosdns_set_log_level() {
     local file="$1" level="$2" tmp
     [ -f "$file" ] || return 1
@@ -69,40 +124,63 @@ mosdns_set_log_level() {
     esac
     tmp="$(mktemp "$(dirname "$file")/.mosdns-log.XXXXXX")" || return 1
     if ! awk -v level="$level" '
-        BEGIN { done = 0 }
-        !done && /^[[:space:]]*level:[[:space:]]*/ {
-            print "  level: " level
+        BEGIN { in_log = 0; done = 0 }
+        /^log:[[:space:]]*(#.*)?$/ {
+            in_log = 1
+            print
+            next
+        }
+        in_log && /^[^[:space:]#]/ {
+            in_log = 0
+        }
+        in_log && !done && /^[[:space:]]+level:[[:space:]]*/ {
+            match($0, /^[[:space:]]+/)
+            indent = substr($0, 1, RLENGTH)
+            print indent "level: " level
             done = 1
             next
         }
         { print }
         END { if (!done) exit 1 }
     ' "$file" > "$tmp"; then
-        rm -f "$tmp"
+        rm -f -- "$tmp"
         echo "❌ 未找到 mosdns 日志级别，取消修改" >&2
         return 1
     fi
-    cat "$tmp" > "$file" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp"
+    cat "$tmp" > "$file" || { rm -f -- "$tmp"; return 1; }
+    rm -f -- "$tmp"
 }
 
 mosdns_apply_rules_enabled() {
     local dir="$1" enabled="$2"
-    mosdns_env_set "$dir/cron/cron.env" MOSDNS_SYNC_RULES_ENABLED "$enabled"
+    mosdns_env_set_many "$dir/cron/cron.env" "MOSDNS_SYNC_RULES_ENABLED=$enabled"
 }
 
 mosdns_apply_my_mode() {
-    local dir="$1" mode="$2" candidates=0 promote=0 level=warn
+    local dir="$1" mode="$2" candidates=0 promote=0 level=warn env_file env_bak
     case "$mode" in
         0) ;;
         1) candidates=1; promote=1; level=info ;;
         2) ;;
         *) echo "❌ 无效的私人规则模式：$mode" >&2; return 1 ;;
     esac
-    mosdns_env_set "$dir/cron/cron.env" MOSDNS_MY_MODE "$mode" || return 1
-    mosdns_env_set "$dir/cron/cron.env" MOSDNS_SYNC_CANDIDATES_ENABLED "$candidates" || return 1
-    mosdns_env_set "$dir/cron/cron.env" MOSDNS_PROMOTE_ENABLED "$promote" || return 1
-    mosdns_set_log_level "$dir/config.yaml" "$level" || return 1
+    env_file="$dir/cron/cron.env"
+    [ -f "$env_file" ] && [ -f "$dir/config.yaml" ] || return 1
+    env_bak="$(mktemp "$(dirname "$env_file")/.mosdns-env-bak.XXXXXX")" || return 1
+    cp -p "$env_file" "$env_bak" || { rm -f -- "$env_bak"; return 1; }
+    if ! mosdns_env_set_many "$env_file" \
+        "MOSDNS_MY_MODE=$mode" \
+        "MOSDNS_SYNC_CANDIDATES_ENABLED=$candidates" \
+        "MOSDNS_PROMOTE_ENABLED=$promote"; then
+        mv -f -- "$env_bak" "$env_file" 2>/dev/null || rm -f -- "$env_bak"
+        return 1
+    fi
+    if ! mosdns_set_log_level "$dir/config.yaml" "$level"; then
+        mv -f -- "$env_bak" "$env_file" 2>/dev/null || true
+        rm -f -- "$env_bak"
+        return 1
+    fi
+    rm -f -- "$env_bak"
 }
 
 mosdns_public_rule_label() {
@@ -170,9 +248,35 @@ mosdns_read_rule_choices() {
 }
 
 mosdns_apply_rule_choices() {
-    local dir="$1"
-    mosdns_apply_rules_enabled "$dir" "$MOSDNS_RULES_CHOICE" || return 1
-    mosdns_apply_my_mode "$dir" "$MOSDNS_MY_CHOICE" || return 1
+    local dir="$1" candidates=0 promote=0 level=warn env_file env_bak
+    case "$MOSDNS_RULES_CHOICE" in
+        0|1) ;;
+        *) echo "❌ 无效的公共规则选项：$MOSDNS_RULES_CHOICE" >&2; return 1 ;;
+    esac
+    case "$MOSDNS_MY_CHOICE" in
+        0) ;;
+        1) candidates=1; promote=1; level=info ;;
+        2) ;;
+        *) echo "❌ 无效的私人规则模式：$MOSDNS_MY_CHOICE" >&2; return 1 ;;
+    esac
+    env_file="$dir/cron/cron.env"
+    [ -f "$env_file" ] && [ -f "$dir/config.yaml" ] || return 1
+    env_bak="$(mktemp "$(dirname "$env_file")/.mosdns-env-bak.XXXXXX")" || return 1
+    cp -p "$env_file" "$env_bak" || { rm -f -- "$env_bak"; return 1; }
+    if ! mosdns_env_set_many "$env_file" \
+        "MOSDNS_SYNC_RULES_ENABLED=$MOSDNS_RULES_CHOICE" \
+        "MOSDNS_MY_MODE=$MOSDNS_MY_CHOICE" \
+        "MOSDNS_SYNC_CANDIDATES_ENABLED=$candidates" \
+        "MOSDNS_PROMOTE_ENABLED=$promote"; then
+        mv -f -- "$env_bak" "$env_file" 2>/dev/null || rm -f -- "$env_bak"
+        return 1
+    fi
+    if ! mosdns_set_log_level "$dir/config.yaml" "$level"; then
+        mv -f -- "$env_bak" "$env_file" 2>/dev/null || true
+        rm -f -- "$env_bak"
+        return 1
+    fi
+    rm -f -- "$env_bak"
     echo "✅ 公共规则处理方式：${MOSDNS_RULES_CHOICE}）$(mosdns_public_rule_label "$MOSDNS_RULES_CHOICE")"
     echo "✅ 私人规则处理方式：${MOSDNS_MY_CHOICE}）$(mosdns_private_rule_label "$MOSDNS_MY_CHOICE")"
 }
@@ -180,10 +284,10 @@ mosdns_apply_rule_choices() {
 mosdns_configure_instance() {
     local dir="$1" name="$2" old_level new_level running
     mosdns_read_rule_choices "$dir" || return 1
-    old_level="$(awk '/^[[:space:]]*level:/ { print $2; exit }' "$dir/config.yaml")" || return 1
+    old_level="$(mosdns_get_log_level "$dir/config.yaml")" || return 1
     mosdns_update_cron_scripts "$dir" || return 1
     mosdns_apply_rule_choices "$dir" || return 1
-    new_level="$(awk '/^[[:space:]]*level:/ { print $2; exit }' "$dir/config.yaml")" || return 1
+    new_level="$(mosdns_get_log_level "$dir/config.yaml")" || return 1
     mosdns_load_crontab "$name" || return 1
     if [ "$old_level" != "$new_level" ]; then
         if ! docker restart "$name" >/dev/null; then
@@ -307,7 +411,7 @@ mosdns_update_cron_scripts() {
 
 mosdns_discover_instances() {
     local id name dir image seen=""
-    docker ps -a --format '{{.ID}} {{.Names}}' | while read -r id name; do
+    docker ps --format '{{.ID}} {{.Names}}' | while read -r id name; do
         [ -n "$id" ] || continue
         dir="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id" 2>/dev/null || true)"
         image="$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null || true)"
@@ -316,10 +420,10 @@ mosdns_discover_instances() {
         if ! printf '%s\n' "$image" | grep -qi mosdns; then
             grep -qi mosdns "$dir/compose.yaml" || continue
         fi
-        case " $seen " in
-            *" $dir "*) continue ;;
+        case $'\n'"$seen"$'\n' in
+            *$'\n'"$dir"$'\n'*) continue ;;
         esac
-        seen="$seen $dir"
+        seen="${seen:+${seen}$'\n'}${dir}"
         printf '%s\t%s\n' "$dir" "$name"
     done
 }

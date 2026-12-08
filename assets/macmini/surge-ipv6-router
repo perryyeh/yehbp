@@ -89,8 +89,16 @@ move_lan_ula() {
   has_ula "$TARGET_IF" || /sbin/ifconfig "$TARGET_IF" inet6 "${LAN_ULA_ADDR}/${LAN_ULA_PLEN}" alias
 }
 
+fake_route_if() {
+  /sbin/route -n get -inet6 "$FAKE_PREFIX" 2>/dev/null |
+    /usr/bin/awk '/interface:/ {print $2; exit}'
+}
+
 fix_fake_route() {
   ROUTE_VIF="$1"
+  if [ "$(fake_route_if)" = "$ROUTE_VIF" ]; then
+    return 0
+  fi
   /sbin/route -n delete -inet6 "${FAKE_PREFIX}/${FAKE_PLEN}" >/dev/null 2>&1 || true
   /sbin/route -n add -inet6 "${FAKE_PREFIX}/${FAKE_PLEN}" -interface "$ROUTE_VIF" >/dev/null 2>&1 || true
 }
@@ -135,13 +143,21 @@ start_rtadvd() {
   stop_rtadvd
   write_conf "$RA_IF"
   /bin/rm -f "$PIDFILE"
-  /usr/sbin/rtadvd -d -s -p "$PIDFILE" -c "$CONF" "$RA_IF" >/dev/null 2>&1
+  if ! /usr/sbin/rtadvd -d -s -p "$PIDFILE" -c "$CONF" "$RA_IF" >/dev/null; then
+    printf 'surge-ipv6-router: failed to launch rtadvd on %s\n' "$RA_IF" >&2
+    stop_rtadvd
+    return 1
+  fi
   # rtadvd daemonizes; wait briefly for its child to publish the PID.
   for WAIT in 1 2 3 4 5; do
     rtadvd_running && break
     /bin/sleep 1
   done
-  rtadvd_running
+  if ! rtadvd_running; then
+    printf 'surge-ipv6-router: rtadvd did not stay running on %s\n' "$RA_IF" >&2
+    stop_rtadvd
+    return 1
+  fi
   RTADVD_IF="$RA_IF"
 }
 
@@ -158,15 +174,21 @@ while :; do
   if [ -n "$SELECTED_IF" ]; then
     move_lan_ula "$SELECTED_IF"
     /usr/sbin/sysctl -w net.inet6.ip6.forwarding=1 >/dev/null
-    start_rtadvd "$SELECTED_IF"
+    if ! start_rtadvd "$SELECTED_IF"; then
+      /bin/sleep "$INTERVAL"
+      continue
+    fi
 
     CURRENT_VIF=$(find_vif)
     if [ -n "$CURRENT_VIF" ]; then
-      if [ "$CURRENT_VIF" != "$LAST_VIF" ] || [ "$ROUTE_TICKS" -ge "$ROUTE_REPAIR_TICKS" ]; then
+      if [ "$CURRENT_VIF" != "$LAST_VIF" ]; then
         fix_fake_route "$CURRENT_VIF"
         /bin/sleep 2
         fix_fake_route "$CURRENT_VIF"
         LAST_VIF="$CURRENT_VIF"
+        ROUTE_TICKS=0
+      elif [ "$ROUTE_TICKS" -ge "$ROUTE_REPAIR_TICKS" ]; then
+        fix_fake_route "$CURRENT_VIF"
         ROUTE_TICKS=0
       else
         ROUTE_TICKS=$((ROUTE_TICKS + 1))

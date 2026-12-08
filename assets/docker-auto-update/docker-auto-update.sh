@@ -36,6 +36,14 @@ if ! [[ "$HEARTBEAT_SILENCE_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
   echo "❌ HEARTBEAT_SILENCE_SECONDS 必须是大于 0 的秒数：$HEARTBEAT_SILENCE_SECONDS"
   exit 2
 fi
+if ! [[ "$HEARTBEAT_INTERVAL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "❌ HEARTBEAT_INTERVAL 必须是大于 0 的秒数：$HEARTBEAT_INTERVAL"
+  exit 2
+fi
+if ! [[ "$DELAY_DAYS" =~ ^[0-9]+$ ]]; then
+  echo "❌ DELAY_DAYS 必须是非负整数：$DELAY_DAYS"
+  exit 2
+fi
 if [ ! -t 0 ] && ! command -v setsid >/dev/null 2>&1; then
   echo "❌ 未找到 setsid，无法安全管理 Dockcheck 的非交互超时子进程。"
   exit 1
@@ -51,9 +59,14 @@ find_lock_owner() {
 
   if [ -r "$RUN_INFO_FILE" ]; then
     read -r candidate _ < "$RUN_INFO_FILE" || true
-    if [[ "$candidate" =~ ^[0-9]+$ ]] && kill -0 "$candidate" 2>/dev/null; then
-      printf '%s\n' "$candidate"
-      return 0
+    if [[ "$candidate" =~ ^[0-9]+$ ]] && [ "$candidate" != "$$" ] && kill -0 "$candidate" 2>/dev/null; then
+      cmd="$(ps -p "$candidate" -o args= 2>/dev/null || true)"
+      case "$cmd" in
+        *"$BASE_DIR/docker-auto-update.sh"*|*"docker-auto-update.sh"*)
+          printf '%s\n' "$candidate"
+          return 0
+          ;;
+      esac
     fi
   fi
 
@@ -62,7 +75,7 @@ find_lock_owner() {
     [ "$candidate" = "$$" ] && continue
     cmd="$(ps -p "$candidate" -o args= 2>/dev/null || true)"
     case "$cmd" in
-      *"$BASE_DIR/docker-auto-update.sh"*|*"$BASE_DIR/dockcheck.sh"*)
+      *"$BASE_DIR/docker-auto-update.sh"*|*"docker-auto-update.sh"*|*"$BASE_DIR/dockcheck.sh"*)
         printf '%s\n' "$candidate"
         return 0
         ;;
@@ -164,7 +177,7 @@ run_with_heartbeat() {
   # 交互式运行保留在当前终端进程组，Ctrl-C 可终止当前 Dockcheck。
   # systemd/timer 等非交互运行才隔离进程组，供超时处理整组清理。
   if [ -t 0 ]; then
-    "$@" &
+    "$@" 9>&- &
   else
     setsid "$@" 9>&- &
     isolated="true"
@@ -182,7 +195,7 @@ run_with_heartbeat() {
   trap 'terminate_heartbeat_child; wait "$pid" 2>/dev/null || true; rm -f "$activity_file"; exit 130' INT TERM
 
   while kill -0 "$pid" 2>/dev/null; do
-    sleep "$HEARTBEAT_INTERVAL" &
+    sleep "$HEARTBEAT_INTERVAL" 9>&- &
     sleep_pid=$!
     wait "$sleep_pid" 2>/dev/null || true
     if kill -0 "$pid" 2>/dev/null; then
@@ -246,13 +259,14 @@ stream_dockcheck_output() {
 
 recreate_compose_container() {
   local cname="$1" replace_conflict="${2:-false}"
-  local project service workdir files file existing_project existing_workdir existing_service
-  local -a compose_files fargs=()
+  local project service workdir files env_files file existing_project existing_workdir existing_service
+  local -a compose_files compose_env_files fargs=() env_args=()
 
   project="$(docker inspect "$cname" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || true)"
   service="$(docker inspect "$cname" --format '{{index .Config.Labels "com.docker.compose.service"}}' 2>/dev/null || true)"
   workdir="$(docker inspect "$cname" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)"
   files="$(docker inspect "$cname" --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' 2>/dev/null || true)"
+  env_files="$(docker inspect "$cname" --format '{{index .Config.Labels "com.docker.compose.project.environment_file"}}' 2>/dev/null || true)"
 
   if [ -z "$project" ] || [ -z "$service" ] || [ -z "$workdir" ] || [ -z "$files" ]; then
     echo "❌ 无法重建 $cname：缺少 compose 标签。"
@@ -261,11 +275,18 @@ recreate_compose_container() {
 
   IFS=',' read -r -a compose_files <<< "$files"
   for file in "${compose_files[@]}"; do
-    fargs+=("-f" "$file")
+    [ -n "$file" ] && fargs+=("-f" "$file")
   done
 
+  if [ -n "$env_files" ] && [ "$env_files" != "<no value>" ]; then
+    IFS=',' read -r -a compose_env_files <<< "$env_files"
+    for file in "${compose_env_files[@]}"; do
+      [ -n "$file" ] && env_args+=("--env-file" "$file")
+    done
+  fi
+
   echo "🔁 强制重建 $cname，应用已拉取的镜像并恢复 compose 配置..."
-  if (cd "$workdir" && docker compose -p "$project" "${fargs[@]}" up -d --force-recreate "$service"); then
+  if (cd "$workdir" && docker compose -p "$project" ${env_args[@]+"${env_args[@]}"} "${fargs[@]}" up -d --force-recreate "$service"); then
     return 0
   fi
 
@@ -280,14 +301,30 @@ recreate_compose_container() {
 
   echo "⚠️ $cname 同名冲突；删除旧容器后重新创建。"
   docker rm -f "$cname" || return 1
-  (cd "$workdir" && docker compose -p "$project" "${fargs[@]}" up -d --force-recreate "$service")
+  (cd "$workdir" && docker compose -p "$project" ${env_args[@]+"${env_args[@]}"} "${fargs[@]}" up -d --force-recreate "$service")
 }
 
 retry_dockcheck_failed_recreates() {
-  local output_file="$1" cname rc=0
+  local output_file="$1" cname rc=0 esc=$'\033'
   local -a failed=()
 
-  mapfile -t failed < <(awk '/Failed to recreate [^,]+, skipping\./ {for (i = 1; i <= NF; i++) if ($i == "recreate") {name = $(i + 1); sub(/,.*/, "", name); print name}}' "$output_file" | sort -u)
+  while IFS= read -r cname; do
+    [ -n "$cname" ] && failed+=("$cname")
+  done < <(awk -v esc="$esc" '
+    {
+      gsub(esc "\\[[0-9;?]*[ -/]*[@-~]", "")
+      gsub(/\r/, "")
+    }
+    /Failed to recreate [^,]+, skipping\./ {
+      for (i = 1; i <= NF; i++) {
+        if ($i == "recreate") {
+          name = $(i + 1)
+          sub(/,.*/, "", name)
+          if (name != "") print name
+        }
+      }
+    }
+  ' "$output_file" | sort -u)
   [ ${#failed[@]} -gt 0 ] || return 0
 
   echo "⚠️ Dockcheck 未能重建：${failed[*]}；正在使用 Compose 强制重建。"

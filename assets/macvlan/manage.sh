@@ -47,11 +47,9 @@ create_macvlan_network() {
     else
       macvlans="$(macvlan_networks_for_parent "$iface")"
     fi
+    echo "$((i + 1))）$iface  IPv4: ${ip4:-无}  ULA: ${ip6:-无}"
     if [ -n "$macvlans" ]; then
-      echo "$((i + 1))）$iface  IPv4: ${ip4:-无}  ULA: ${ip6:-无}"
       echo "    ↳ 已存在 macvlan: $macvlans"
-    else
-      echo "$((i + 1))）$iface  IPv4: ${ip4:-无}  ULA: ${ip6:-无}"
     fi
   done
   echo "0）返回"
@@ -739,6 +737,11 @@ clean_macvlan_network() {
                 echo "⏭ 已跳过 $net"
                 continue
             fi
+            local cid
+            while IFS= read -r cid; do
+                [ -n "$cid" ] || continue
+                docker network disconnect -f "$net" "$cid" 2>/dev/null || true
+            done < <(docker network inspect -f '{{range $id,$c := .Containers}}{{printf "%s\n" $id}}{{end}}' "$net" 2>/dev/null)
         fi
 
         if docker network rm "$net"; then

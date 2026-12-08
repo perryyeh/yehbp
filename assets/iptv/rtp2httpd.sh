@@ -37,10 +37,11 @@ rtp2httpd_curl() {
 }
 
 rtp2httpd_is_ipv4() {
-    local ip="$1" a b c d
-    IFS=. read -r a b c d <<< "$ip"
+    local ip="$1" a b c d extra
+    IFS=. read -r a b c d extra <<< "$ip"
+    [ -z "$extra" ] || return 1
     [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ && "$c" =~ ^[0-9]+$ && "$d" =~ ^[0-9]+$ ]] || return 1
-    ((a <= 255 && b <= 255 && c <= 255 && d <= 255))
+    ((10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255))
 }
 
 rtp2httpd_is_local_ipv4() {
@@ -212,7 +213,8 @@ for item in release.get("assets", []):
 PY
 )
     expected="${digest#sha256:}"
-    if [ -z "$url" ] || [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+    if [ -z "$url" ] || [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
         echo "❌ 官方 release 未提供 Linux ${suffix} 二进制或 SHA-256 digest，已拒绝下载。"
         return 1
     fi
@@ -220,7 +222,7 @@ PY
         echo "❌ rtp2httpd 二进制下载失败。"
         return 1
     }
-    actual="$(sha256sum "$tmp_bin" | awk '{print $1}')"
+    actual="$(sha256sum "$tmp_bin" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
     if [ "$actual" != "$expected" ]; then
         echo "❌ 二进制 SHA-256 不匹配，已拒绝安装。"
         return 1
@@ -345,7 +347,7 @@ rtp2httpd_owned_profile_uuids() (
     states=("${state%/*}"/rtp2httpd*.env)
     rtp2httpd_list_instances
     for service in "${RTP2HTTPD_LIST_SERVICES[@]}"; do
-        config="$(awk -F' -c ' '/^ExecStart=/ {print $2; exit}' "/etc/systemd/system/${service}")"
+        config="$(rtp2httpd_service_config_path "$service" 2>/dev/null || true)"
         [ -n "$config" ] && states+=("${config%.conf}.env")
     done
     # UUID plus generated instance name and VLAN attributes establish ownership;
@@ -923,7 +925,7 @@ PY
 }
 
 rtp2httpd_settings() {
-    local choice service="${1:-}" config="${2:-}" state address port multicast fcc rtsp field value answer i
+    local choice service="${1:-}" config state address port multicast fcc rtsp field value answer i
     if [ -z "$service" ]; then
     rtp2httpd_list_instances
     [ "${#RTP2HTTPD_LIST_SERVICES[@]}" -gt 0 ] || { echo "ℹ️ 未找到实例。"; return 0; }
@@ -1019,7 +1021,7 @@ rtp2httpd_install() {
 
     if [ -e "$RTP2HTTPD_CONFIG_PATH" ] || [ -e "$RTP2HTTPD_STATE_PATH" ] || [ -e "$RTP2HTTPD_SERVICE_PATH" ]; then
         echo "ℹ️ 已有配置 ${RTP2HTTPD_INSTANCE}：载入当前服务参数；父接口 / VLAN / 地址获取方式保持现状。"
-        rtp2httpd_settings "$RTP2HTTPD_SERVICE" "$RTP2HTTPD_CONFIG_PATH"
+        rtp2httpd_settings "$RTP2HTTPD_SERVICE"
         return $?
     fi
 
@@ -1101,21 +1103,27 @@ rtp2httpd_install() {
     tmp_service="${RTP2HTTPD_SERVICE_PATH}.tmp"
     mcast_sysctl_if="${RTP2HTTPD_PARENT_IF}.${RTP2HTTPD_MULTICAST_VLAN}"
     mcast_sysctl_if="$(printf '%s' "$mcast_sysctl_if" | tr . /)"
-    rtp2httpd_render_template "${RTP2HTTPD_APP_DIR}/rtp2httpd.conf.tpl" "$tmp_conf" \
+    if ! rtp2httpd_render_template "${RTP2HTTPD_APP_DIR}/rtp2httpd.conf.tpl" "$tmp_conf" \
         "__MULTICAST_IF__=${RTP2HTTPD_PARENT_IF}.${RTP2HTTPD_MULTICAST_VLAN}" \
         "__FCC_IF__=${RTP2HTTPD_PARENT_IF}.${RTP2HTTPD_FCC_VLAN}" \
         "__RTSP_INTERFACE_CONFIG__=$(rtp2httpd_rtsp_line)" \
-        "__BIND_ADDRESS__=${RTP2HTTPD_BIND_ADDRESS}" "__PORT__=${RTP2HTTPD_PORT}" || return 1
-    rtp2httpd_render_template "${RTP2HTTPD_APP_DIR}/rtp2httpd.service.tpl" "$tmp_service" \
+        "__BIND_ADDRESS__=${RTP2HTTPD_BIND_ADDRESS}" "__PORT__=${RTP2HTTPD_PORT}" || \
+       ! rtp2httpd_render_template "${RTP2HTTPD_APP_DIR}/rtp2httpd.service.tpl" "$tmp_service" \
         "__APP_DIR__=${RTP2HTTPD_APP_DIR}" "__CONFIG_PATH__=${RTP2HTTPD_CONFIG_PATH}" \
         "__MULTICAST_PROFILE_UUID__=${RTP2HTTPD_MULTICAST_PROFILE_UUID}" \
         "__FCC_PROFILE_UUID__=${RTP2HTTPD_FCC_PROFILE_UUID}" \
         "__FCC_NETWORK_START_PRE__=${fcc_network_start_pre}" \
         "__MULTICAST_SYSCTL_IF__=${mcast_sysctl_if}" \
-        "__IGMP_VERSION__=${RTP2HTTPD_IGMP_VERSION}" || return 1
-    rtp2httpd_write_state "$RTP2HTTPD_STATE_PATH"
-    mv -f "$tmp_conf" "$RTP2HTTPD_CONFIG_PATH"
-    mv -f "$tmp_service" "$RTP2HTTPD_SERVICE_PATH"
+        "__IGMP_VERSION__=${RTP2HTTPD_IGMP_VERSION}" || \
+       ! rtp2httpd_write_state "$RTP2HTTPD_STATE_PATH" || \
+       ! mv -f "$tmp_conf" "$RTP2HTTPD_CONFIG_PATH" || \
+       ! mv -f "$tmp_service" "$RTP2HTTPD_SERVICE_PATH"; then
+        rm -f "$tmp_conf" "$tmp_service" "$RTP2HTTPD_CONFIG_PATH" "$RTP2HTTPD_SERVICE_PATH" "$RTP2HTTPD_STATE_PATH"
+        [ "$shared_vlan" -eq 1 ] || nmcli connection delete uuid "$RTP2HTTPD_FCC_PROFILE_UUID" >/dev/null 2>&1 || true
+        nmcli connection delete uuid "$RTP2HTTPD_MULTICAST_PROFILE_UUID" >/dev/null 2>&1 || true
+        echo "❌ 渲染或写入 rtp2httpd 配置失败，已自动清理刚创建的 VLAN profile。"
+        return 1
+    fi
 
     systemctl daemon-reload
     systemctl enable --now "$RTP2HTTPD_SERVICE" || {
@@ -1147,8 +1155,9 @@ rtp2httpd_list_instances() {
 }
 
 rtp2httpd_service_binary_path() {
-    local service="$1"
-    awk -F' -c ' '/^ExecStart=/ {sub(/^ExecStart=/, "", $1); print $1; exit}' "/etc/systemd/system/${service}"
+    local service="$1" config
+    config="$(rtp2httpd_service_config_path "$service" 2>/dev/null)" || return 1
+    printf '%s/rtp2httpd\n' "$(dirname "$config")"
 }
 
 rtp2httpd_show_config() {
@@ -1180,7 +1189,7 @@ rtp2httpd_show_config() {
     fi
 
     for service in "${selected_services[@]}"; do
-        config="$(awk -F' -c ' '/^ExecStart=/ {print $2; exit}' "/etc/systemd/system/${service}")"
+        config="$(rtp2httpd_service_config_path "$service" 2>/dev/null || true)"
         if [ -z "$config" ] || [ ! -r "$config" ]; then
             echo "❌ 无法读取 ${service} 的配置文件：${config:-未找到}"
             continue
@@ -1269,7 +1278,7 @@ rtp2httpd_delete() {
     fi
 
     for service in "${selected_services[@]}"; do
-        config="$(awk -F' -c ' '/^ExecStart=/ {print $2; exit}' "/etc/systemd/system/${service}")"
+        config="$(rtp2httpd_service_config_path "$service" 2>/dev/null || true)"
         if [ -z "$config" ] || { [[ "$config" != */rtp2httpd.conf ]] && [[ "$config" != */rtp2httpd_*.conf ]]; }; then
             echo "❌ ${service} 的配置路径不符合 YehBP 命名规则，拒绝删除配置文件。"
             return 1
@@ -1282,7 +1291,7 @@ rtp2httpd_delete() {
         instance="${service#${RTP2HTTPD_SERVICE_BASE}}"
         instance="${instance%.service}"
         instance="${instance#_}"
-        config="$(awk -F' -c ' '/^ExecStart=/ {print $2; exit}' "/etc/systemd/system/${service}")"
+        config="$(rtp2httpd_service_config_path "$service" 2>/dev/null || true)"
         state="${config%.conf}.env"
         display_name="${instance:-默认}"
         rtp2httpd_remove_instance "$service" "$config" "$state" || return 1

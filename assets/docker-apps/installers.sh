@@ -389,7 +389,10 @@ adguardhome_configure_yaml() {
             adguardhome_replace_upstreams "${WORK_DIR}/AdGuardHome.yaml" "${adguard_upstreams[@]}" || return 1
         fi
         if [ -n "$app_gateway" ] && [ "$app_gateway" != "null" ]; then
-            sed -i "s/10.0.0.1/${app_gateway}/g" "${WORK_DIR}/AdGuardHome.yaml"
+            sed -E -i \
+                -e "s/(^|[^0-9.])10\.0\.0\.1([^0-9.]|$)/\1${app_gateway}\2/g" \
+                -e "s/(^|[^0-9.])10\.0\.0\.1([^0-9.]|$)/\1${app_gateway}\2/g" \
+                "${WORK_DIR}/AdGuardHome.yaml"
         fi
     else
         echo "ℹ️ 未找到 AdGuardHome.yaml：首次启动后可在 WebUI 配置上游 DNS（或你之后再替换）。"
@@ -493,15 +496,25 @@ normalize_mihomo_endpoint_port() {
 }
 
 read_mihomo_manual_endpoint() {
-    local input="$1" label="$2" ip port
+    local input="$1" label="$2" ip port o1 o2 o3 o4 extra
     read -r -p "$label（可带端口，回车取消）: " input
     [ -n "$input" ] || return 1
     if [[ "$input" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]+)?$ ]]; then
         ip="${input%%:*}"
         port=""
         [[ "$input" == *:* ]] && port="${input#*:}"
-        echo "$input"
-        return 0
+        IFS='.' read -r o1 o2 o3 o4 extra <<< "$ip"
+        if [ -z "$extra" ] &&
+           (( 10#$o1 <= 255 && 10#$o2 <= 255 && 10#$o3 <= 255 && 10#$o4 <= 255 )); then
+            if [ -n "$port" ]; then
+                if [[ ! "$port" =~ ^[0-9]+$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+                    echo "❌ 无效端口：$port（必须为 1-65535）" >&2
+                    return 1
+                fi
+            fi
+            echo "$input"
+            return 0
+        fi
     fi
     echo "❌ 无效的 IPv4 地址：$input" >&2
     return 1
@@ -558,12 +571,14 @@ select_mihomo_upstream() {
             read -r -p "请输入 Mihomo 或 Surge 的 DNS 地址（IPv6，回车采用上述地址；带端口请写 [IPv6]:端口）: " input6
         fi
     else
-        read -r -p "请输入 Mihomo 或 Surge 的 DNS 地址（IPv6，未取得默认值；带端口请写 [IPv6]:端口）: " input6
+        read -r -p "请输入 Mihomo 或 Surge 的 DNS 地址（IPv6，无 IPv6 可直接回车跳过；带端口请写 [IPv6]:端口）: " input6
     fi
     MIHOMO_ENDPOINT6="${input6:-$derived6}"
-    MIHOMO_ENDPOINT6="$(normalize_mihomo_ipv6_endpoint "$MIHOMO_ENDPOINT6")"
-    [ -n "$MIHOMO_ENDPOINT6" ] || return 1
-    MIHOMO_ENDPOINT6="$(normalize_mihomo_endpoint_port "$MIHOMO_ENDPOINT6")"
+    if [ -n "$MIHOMO_ENDPOINT6" ]; then
+        MIHOMO_ENDPOINT6="$(normalize_mihomo_ipv6_endpoint "$MIHOMO_ENDPOINT6")"
+        [ -n "$MIHOMO_ENDPOINT6" ] || return 1
+        MIHOMO_ENDPOINT6="$(normalize_mihomo_endpoint_port "$MIHOMO_ENDPOINT6")"
+    fi
     return 0
 }
 
@@ -642,7 +657,10 @@ mosdns_configure_files() {
             sed -i "s#udp://\[2001:2:0:6152::2\]:53#udp://${mihomo6}#g" "$WORK_DIR/dns.yaml"
         fi
         if [ -n "$app_gateway" ] && [ "$app_gateway" != "null" ]; then
-            sed -i "s#10.0.0.1#${app_gateway}#g" "$WORK_DIR/dns.yaml"
+            sed -E -i \
+                -e "s#(^|[^0-9.])10\.0\.0\.1([^0-9.]|$)#\1${app_gateway}\2#g" \
+                -e "s#(^|[^0-9.])10\.0\.0\.1([^0-9.]|$)#\1${app_gateway}\2#g" \
+                "$WORK_DIR/dns.yaml"
         fi
     else
         echo "❌ 未找到 ${WORK_DIR}/dns.yaml"
@@ -784,7 +802,15 @@ install_mihomo_external_ui() {
     content="$stage/content"
 
     echo "⬇️ 正在从模板 external-ui-url 下载 Mihomo UI…"
-    if ! yehbp_curl --connect-timeout 15 --max-time 120 --retry 2 --retry-all-errors --fail --location --silent --show-error "$ui_url" -o "$archive"; then
+    local ui_attempt ui_download_ok=0
+    for ui_attempt in 1 2 3; do
+        if yehbp_curl --connect-timeout 15 --max-time 120 --fail --location --silent --show-error "$ui_url" -o "$archive"; then
+            ui_download_ok=1
+            break
+        fi
+        [ "$ui_attempt" -lt 3 ] && sleep "$ui_attempt"
+    done
+    if [ "$ui_download_ok" -ne 1 ]; then
         echo "❌ Mihomo UI 下载失败，取消安装。"
         rm -rf "$stage" "$archive"
         return 1
@@ -842,20 +868,42 @@ mihomo_prepare_files() {
     if [ ! -c /dev/net/tun ]; then
         # Only adjust the generated compose.yaml. Keep both upstream templates
         # and the generated Mihomo config unchanged for later TUN debugging.
-        python3 - "$WORK_DIR/compose.yaml" <<'PY'
-from pathlib import Path
-import sys
-
-compose = Path(sys.argv[1])
-text = compose.read_text()
-device = '    devices:\n      - /dev/net/tun:/dev/net/tun\n'
-if text.count(device) > 1 or (device not in text and '/dev/net/tun' in text):
-    print('❌ 未识别的 TUN 设备映射，未修改 Compose。')
-    sys.exit(1)
-if device in text:
-    compose.write_text(text.replace(device, '', 1))
-PY
-        [ "$?" -eq 0 ] || return 1
+        local compose_tmp awk_rc=0
+        compose_tmp="$(mktemp "$WORK_DIR/.compose.tun.XXXXXX")" || return 1
+        awk '
+            { lines[NR] = $0 }
+            END {
+                matches = 0
+                for (i = 1; i <= NR; i++) {
+                    if (lines[i] == "    devices:" && i < NR && lines[i + 1] == "      - /dev/net/tun:/dev/net/tun") {
+                        matches++
+                        skip[i] = 1
+                        skip[i + 1] = 1
+                        i++
+                    }
+                }
+                unmatched = 0
+                for (i = 1; i <= NR; i++) {
+                    if (!skip[i] && index(lines[i], "/dev/net/tun") > 0) {
+                        unmatched = 1
+                    }
+                }
+                if (matches > 1 || unmatched) {
+                    exit 2
+                }
+                for (i = 1; i <= NR; i++) {
+                    if (!skip[i]) print lines[i]
+                }
+            }
+        ' "$WORK_DIR/compose.yaml" > "$compose_tmp" || awk_rc=$?
+        if [ "$awk_rc" -ne 0 ]; then
+            rm -f -- "$compose_tmp"
+            if [ "$awk_rc" -eq 2 ]; then
+                echo "❌ 未识别的 TUN 设备映射，未修改 Compose。"
+            fi
+            return 1
+        fi
+        mv -f -- "$compose_tmp" "$WORK_DIR/compose.yaml" || { rm -f -- "$compose_tmp"; return 1; }
         if [ "$app_mode" = "macvlan" ]; then
             MIHOMO_TUN_DEVICE_SKIPPED="$CONTAINER_NAME"
             echo "⚠️ 宿主机无 TUN：仅从生成的 compose.yaml 移除了设备映射；Mihomo 配置仍启用 TUN，需自行调试。"
@@ -870,8 +918,10 @@ PY
 mihomo_after_rename() {
     # macvlan 模式替换 config.yaml 里的网关；host 模式保持仓库默认配置
     if [ "$app_mode" = "macvlan" ] && [ -f "$WORK_DIR/config.yaml" ] && [ -n "$app_gateway" ] && [ "$app_gateway" != "null" ]; then
-        sed -i "s/10.0.0.1/${app_gateway}/g" "$WORK_DIR/config.yaml"
-        sed -i "s/10.0.0.1/${app_gateway}/g" "$WORK_DIR/subscription.macvlan.yaml"
+        sed -E -i \
+            -e "s/(^|[^0-9.])10\.0\.0\.1([^0-9.]|$)/\1${app_gateway}\2/g" \
+            -e "s/(^|[^0-9.])10\.0\.0\.1([^0-9.]|$)/\1${app_gateway}\2/g" \
+            "$WORK_DIR/config.yaml" "$WORK_DIR/subscription.macvlan.yaml"
     fi
 }
 

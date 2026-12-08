@@ -2,12 +2,13 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.08.01"
+APP_VERSION="2026.12.08.02"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
 RAW_VERSION_URL="${RAW_GITHUB_BASE}/VERSION"
-RAW_ASSET_BASE="${RAW_GITHUB_BASE}"
+YEHBP_ASSET_REF="${YEHBP_ASSET_REF:-main}"
+RAW_ASSET_BASE="${RAW_ASSET_BASE:-https://raw.githubusercontent.com/perryyeh/yehbp/${YEHBP_ASSET_REF}}"
 DOCKCHECK_URL="https://raw.githubusercontent.com/mag37/dockcheck/main/dockcheck.sh"
 INSTALL_BIN="/usr/local/bin/${APP_NAME}"
 COMMAND_SHIM="/usr/bin/${APP_NAME}"
@@ -123,6 +124,9 @@ yehbp_prefetch_image() {
         trap 'rm -rf -- "$staging"' EXIT
         yehbp_curl --connect-timeout 10 --max-time 60 -fsSL \
             "${RAW_ASSET_BASE}/assets/docker-image-proxy/pull.py" -o "$staging/pull.py" || return 1
+        if declare -F yehbp_verify_asset_sha256 >/dev/null 2>&1; then
+            yehbp_verify_asset_sha256 "assets/docker-image-proxy/pull.py" "$staging/pull.py" || return 1
+        fi
         echo "⬇️ 经 SOCKS5 下载镜像：$image ($platform)"
         python3 "$staging/pull.py" "$proxy" "$image" "$staging/image.tar" "$platform" || return 1
         docker image load -i "$staging/image.tar" || return 1
@@ -263,8 +267,54 @@ download_yehbp_asset() {
     }
 }
 
+yehbp_sha256_file() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$file" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$file" | awk '{print tolower($1)}'
+    else
+        return 1
+    fi
+}
+
+yehbp_expected_asset_sha256() {
+    case "$1" in
+        assets/system/ops.sh) printf '%s\n' "8c06f8b6e8308b64e78fcc64f9f63a3b7ab7aac52f7186b7887d3a9a961a5eae" ;;
+        assets/macvlan/manage.sh) printf '%s\n' "9c3d02adfe56305dd95b73beca551778d0cbe48916579aa499f3433300b4ce19" ;;
+        assets/docker-apps/installers.sh) printf '%s\n' "7267e3fec7b213b26fe327d0d9986ab16bacf0a486d66775d10231af5da8557d" ;;
+        assets/portainer/manage.sh) printf '%s\n' "6d6ebfcd2621cd3fba60f70bf413da9669416a56aaf76c105ff190b4b0e0d316" ;;
+        assets/docker-auto-update/manage.sh) printf '%s\n' "e07350fd090c63deba8869587214aa0e33c204be677d7dcb020862cc7f8e0064" ;;
+        assets/docker-ops/manage.sh) printf '%s\n' "24f264e49dc19bced3441e6b65ad902e1403d0979b104e4abd41575dd29713c4" ;;
+        assets/mosdns/schedule.sh) printf '%s\n' "f9fd884eb53a43de4514690d6653402e78334aa246d7faeec84b55c2b1e998d8" ;;
+        assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
+        assets/iptv/rtp2httpd.sh) printf '%s\n' "ec2baa0d00be6099b79f8da30c0e8400af4c33bd53f5cad65f3530186e96b4f6" ;;
+        assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
+        assets/mihomo/native-subscription.sh) printf '%s\n' "01a9b0cbf8977148dfac68ffb02f416e19e511fc3c30436f0224582ab46701b2" ;;
+        assets/docker-image-proxy/pull.py) printf '%s\n' "25379117c1b90de3a3321167c0fcfc03ab44984aa2e55e9efd9d4f6037d95d63" ;;
+        *) return 1 ;;
+    esac
+}
+
+yehbp_verify_asset_sha256() {
+    local rel="$1" file="$2" expected actual
+    # 显式覆盖非默认 YEHBP_ASSET_REF（如测试分支/提交）时跳过固定清单校验。
+    if [ "${YEHBP_ASSET_REF:-main}" != "main" ]; then
+        return 0
+    fi
+    expected="$(yehbp_expected_asset_sha256 "$rel")" || return 0
+    actual="$(yehbp_sha256_file "$file")" || {
+        echo "❌ 缺少 sha256sum / shasum，无法校验远程脚本完整性：$rel" >&2
+        return 1
+    }
+    if [ "$actual" != "$expected" ]; then
+        echo "❌ 远程脚本 SHA-256 校验失败：$rel（期望 $expected，实际 $actual）" >&2
+        return 1
+    fi
+}
+
 # 优先加载本地仓库对应 assets 文件（开发/测试无网络依赖）；
-# 独立安装为 /usr/local/bin/yehbp 时自动通过 RAW_ASSET_BASE 下载并做语法校验。
+# 独立安装为 /usr/local/bin/yehbp 时自动通过 RAW_ASSET_BASE 下载并做完整性和语法校验。
 yehbp_load_asset() {
     local rel="$1" label="${2:-$1}" local_path asset rc
     if local_path="$(yehbp_local_asset_path "$rel")"; then
@@ -277,8 +327,19 @@ yehbp_load_asset() {
         return $?
     fi
     asset="$(mktemp "${TMPDIR:-/tmp}/yehbp-asset.XXXXXX")" || return 1
-    if ! download_yehbp_asset "$rel" "$asset" || ! bash -n "$asset"; then
-        echo "❌ ${label} 下载或语法检查失败。"
+    if ! download_yehbp_asset "$rel" "$asset"; then
+        echo "❌ ${label} 下载失败。"
+        rm -f "$asset"
+        return 1
+    fi
+    if declare -F yehbp_verify_asset_sha256 >/dev/null 2>&1; then
+        if ! yehbp_verify_asset_sha256 "$rel" "$asset"; then
+            rm -f "$asset"
+            return 1
+        fi
+    fi
+    if ! bash -n "$asset"; then
+        echo "❌ ${label} 语法检查失败。"
         rm -f "$asset"
         return 1
     fi
@@ -605,6 +666,7 @@ check_yehbp_update() {
             echo "❌ 升级失败，继续使用当前版本。"
             return 0
         }
+        rm -f "$tmp"
         echo "✅ 已升级到 ${remote_version}。请重新运行 ${APP_NAME}。"
         exit 0
     fi
@@ -669,7 +731,10 @@ install_jq_standalone() {
     tmp="$(mktemp /tmp/yehbp-jq.XXXXXX)" || return 1
 
     echo "🔄 APT 安装 jq 失败，尝试官方独立 jq ${JQ_VERSION}…"
-    if command -v curl >/dev/null 2>&1; then
+    if ! require_curl_for_configured_proxy; then
+        rm -f "$tmp"
+        return 1
+    elif command -v curl >/dev/null 2>&1; then
         yehbp_curl -fsSL "$base/$asset" -o "$tmp" || { rm -f "$tmp"; return 1; }
         expected="$(yehbp_curl -fsSL "$base/sha256sum.txt" | awk -v f="$asset" '$2 == f {print $1}')"
     elif command -v wget >/dev/null 2>&1; then
@@ -1028,20 +1093,20 @@ select_macvlan_or_exit() {
 ip_to_mac() {
   # IPv4 -> MAC: 02:<ip1hex>:<ip2hex>:<ip3hex>:<ip4hex>:86
   # 例：10.0.10.254 -> 02:0a:00:0a:fe:86
-  local ip1 ip2 ip3 ip4
-  IFS='.' read -r ip1 ip2 ip3 ip4 <<< "$1"
+  local ip1 ip2 ip3 ip4 extra
+  IFS='.' read -r ip1 ip2 ip3 ip4 extra <<< "$1"
 
-  # 基本校验（避免空/非数字）
-  if [[ ! "$ip1" =~ ^[0-9]+$ || ! "$ip2" =~ ^[0-9]+$ || ! "$ip3" =~ ^[0-9]+$ || ! "$ip4" =~ ^[0-9]+$ ]]; then
+  # 基本校验（避免空/非数字/多余段）
+  if [ -n "$extra" ] || [[ ! "$ip1" =~ ^[0-9]+$ || ! "$ip2" =~ ^[0-9]+$ || ! "$ip3" =~ ^[0-9]+$ || ! "$ip4" =~ ^[0-9]+$ ]]; then
     echo ""
     return 1
   fi
-  if (( ip1<0 || ip1>255 || ip2<0 || ip2>255 || ip3<0 || ip3>255 || ip4<0 || ip4>255 )); then
+  if (( 10#$ip1 < 0 || 10#$ip1 > 255 || 10#$ip2 < 0 || 10#$ip2 > 255 || 10#$ip3 < 0 || 10#$ip3 > 255 || 10#$ip4 < 0 || 10#$ip4 > 255 )); then
     echo ""
     return 1
   fi
 
-  printf '02:%02x:%02x:%02x:%02x:86\n' "$ip1" "$ip2" "$ip3" "$ip4"
+  printf '02:%02x:%02x:%02x:%02x:86\n' "$((10#$ip1))" "$((10#$ip2))" "$((10#$ip3))" "$((10#$ip4))"
 }
 
 # 将 IPv4 前三个 octet 映射为确定性的 Docker ULA /64 前缀。
@@ -1057,19 +1122,23 @@ ipv4_to_ipv6_prefix() {
 # 例：10.86.9.0/24 + fd00:10:86:8::/64 → fd00:10:86:8::9:0/112。
 derive_ipv6_iprange_from_ipv4() {
   local ipv4_range="$1" ipv6_cidr="$2"
-  local ipv4_addr first_octet second_octet third_octet fourth_octet base6
+  local ipv4_addr first_octet second_octet third_octet fourth_octet extra base6 third_dec
 
   ipv4_addr="${ipv4_range%/*}"
-  IFS='.' read -r first_octet second_octet third_octet fourth_octet <<< "$ipv4_addr"
-  if [[ ! "$third_octet" =~ ^[0-9]+$ ]] || (( third_octet < 0 || third_octet > 255 )); then
+  IFS='.' read -r first_octet second_octet third_octet fourth_octet extra <<< "$ipv4_addr"
+  if [ -n "$extra" ] || [[ ! "$first_octet" =~ ^[0-9]+$ || ! "$second_octet" =~ ^[0-9]+$ || ! "$third_octet" =~ ^[0-9]+$ || ! "$fourth_octet" =~ ^[0-9]+$ ]]; then
     return 1
   fi
+  if (( 10#$first_octet > 255 || 10#$second_octet > 255 || 10#$third_octet > 255 || 10#$fourth_octet > 255 )); then
+    return 1
+  fi
+  third_dec=$((10#$third_octet))
 
   base6="${ipv6_cidr%/*}"
   if [[ "$base6" == *"::" ]]; then
-    echo "${base6}${third_octet}:0/112"
+    echo "${base6}${third_dec}:0/112"
   else
-    echo "${base6}::${third_octet}:0/112"
+    echo "${base6}::${third_dec}:0/112"
   fi
 }
 
@@ -1088,15 +1157,17 @@ PY
     return
   fi
 
-  local cidr="$1" address prefix ip1 ip2 ip3 ip4 value block network last
+  local cidr="$1" address prefix ip1 ip2 ip3 ip4 extra value block network last p
   address="${cidr%/*}"
   prefix="${cidr#*/}"
-  IFS='.' read -r ip1 ip2 ip3 ip4 <<< "$address"
-  [[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 0 && prefix <= 30 )) || return 1
+  IFS='.' read -r ip1 ip2 ip3 ip4 extra <<< "$address"
+  [ -z "$extra" ] || return 1
+  [[ "$prefix" =~ ^[0-9]+$ ]] && (( 10#$prefix >= 0 && 10#$prefix <= 30 )) || return 1
   [[ "$ip1" =~ ^[0-9]+$ && "$ip2" =~ ^[0-9]+$ && "$ip3" =~ ^[0-9]+$ && "$ip4" =~ ^[0-9]+$ ]] || return 1
-  (( ip1 <= 255 && ip2 <= 255 && ip3 <= 255 && ip4 <= 255 )) || return 1
-  value=$((ip1 * 16777216 + ip2 * 65536 + ip3 * 256 + ip4))
-  block=$((1 << (32 - prefix)))
+  (( 10#$ip1 <= 255 && 10#$ip2 <= 255 && 10#$ip3 <= 255 && 10#$ip4 <= 255 )) || return 1
+  p=$((10#$prefix))
+  value=$((10#$ip1 * 16777216 + 10#$ip2 * 65536 + 10#$ip3 * 256 + 10#$ip4))
+  block=$((1 << (32 - p)))
   network=$((value / block * block))
   last=$((network + block - 2))
   printf '%d.%d.%d.%d\n' "$((last / 16777216))" "$(((last / 65536) % 256))" "$(((last / 256) % 256))" "$((last % 256))"
@@ -1125,22 +1196,24 @@ PY
     return
   fi
 
-  local cidr="$1" address prefix ip1 ip2 ip3 ip4 value block network candidate
+  local cidr="$1" address prefix ip1 ip2 ip3 ip4 extra value block network candidate p
   address="${cidr%/*}"
   prefix="${cidr#*/}"
-  IFS='.' read -r ip1 ip2 ip3 ip4 <<< "$address"
-  [[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 0 && prefix <= 32 )) || return 1
+  IFS='.' read -r ip1 ip2 ip3 ip4 extra <<< "$address"
+  [ -z "$extra" ] || return 1
+  [[ "$prefix" =~ ^[0-9]+$ ]] && (( 10#$prefix >= 0 && 10#$prefix <= 32 )) || return 1
   [[ "$ip1" =~ ^[0-9]+$ && "$ip2" =~ ^[0-9]+$ && "$ip3" =~ ^[0-9]+$ && "$ip4" =~ ^[0-9]+$ ]] || return 1
-  (( ip1 <= 255 && ip2 <= 255 && ip3 <= 255 && ip4 <= 255 )) || return 1
-  value=$((ip1 * 16777216 + ip2 * 65536 + ip3 * 256 + ip4))
-  block=$((1 << (32 - prefix)))
+  (( 10#$ip1 <= 255 && 10#$ip2 <= 255 && 10#$ip3 <= 255 && 10#$ip4 <= 255 )) || return 1
+  p=$((10#$prefix))
+  value=$((10#$ip1 * 16777216 + 10#$ip2 * 65536 + 10#$ip3 * 256 + 10#$ip4))
+  block=$((1 << (32 - p)))
   network=$((value / block * block))
-  if (( prefix < 24 )); then
+  if (( p < 24 )); then
     candidate=$((network + 256))
     (( candidate + 255 < network + block )) || return 1
     printf '%d.%d.%d.0/24\n' "$((candidate / 16777216))" "$(((candidate / 65536) % 256))" "$(((candidate / 256) % 256))"
   else
-    printf '%d.%d.%d.%d/%d\n' "$((network / 16777216))" "$(((network / 65536) % 256))" "$(((network / 256) % 256))" "$((network % 256))" "$prefix"
+    printf '%d.%d.%d.%d/%d\n' "$((network / 16777216))" "$(((network / 65536) % 256))" "$(((network / 256) % 256))" "$((network % 256))" "$p"
   fi
 }
 
@@ -1201,15 +1274,20 @@ get_subnet_v4() {
   cidr="$(
     ip -4 route show dev "$iface" proto kernel scope link 2>/dev/null |
       awk -v ip="$ip" '
-        $1 ~ /^[0-9.]+\/[0-9]+$/ && $0 ~ ("src " ip) {
-          print $1
-          exit
+        $1 ~ /^[0-9.]+\/[0-9]+$/ {
+          for (i = 1; i < NF; i++) {
+            if ($i == "src" && $(i + 1) == ip) {
+              print $1
+              exit
+            }
+          }
         }'
   )"
   
   if [ -z "$cidr" ]; then
     local prefix_len
-    prefix_len=$(ip -4 addr show "$iface" | grep inet | awk '{print $2}' | cut -d'/' -f2)
+    prefix_len="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk -v ip="$ip" '$4 ~ ("^" ip "/") {split($4, a, "/"); print a[2]; exit}')"
+    [ -n "$prefix_len" ] || prefix_len="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk '{split($4, a, "/"); print a[2]; exit}')"
 
     if [ -n "$prefix_len" ] && is_openwrt && command -v python3 >/dev/null 2>&1; then
       cidr=$(python3 - "$ip/$prefix_len" <<'PY'
@@ -1250,9 +1328,13 @@ get_subnet_v6() {
   cidr="$(
     ip -6 route show dev "$iface" 2>/dev/null |
       awk -v ip="$ip" '
-        $1 ~ /:.*\/[0-9]+$/ && $0 ~ ("src " ip) {
-          print $1
-          exit
+        $1 ~ /:.*\/[0-9]+$/ {
+          for (i = 1; i < NF; i++) {
+            if ($i == "src" && $(i + 1) == ip) {
+              print $1
+              exit
+            }
+          }
         }'
   )"
 
@@ -1286,13 +1368,31 @@ get_iface_ipv6_gateway() {
 }
 
 # ---- IPv4 计算工具 ----
-ipv4_to_int() { local IFS=.; read -r a b c d <<<"$1"; echo $(( (a<<24)+(b<<16)+(c<<8)+d )); }
+ipv4_to_int() {
+  local IFS=. a b c d extra
+  read -r a b c d extra <<<"$1"
+  [ -z "$extra" ] || return 1
+  [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ && "$c" =~ ^[0-9]+$ && "$d" =~ ^[0-9]+$ ]] || return 1
+  (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 )) || return 1
+  echo $(( (10#$a<<24)+(10#$b<<16)+(10#$c<<8)+10#$d ))
+}
 
-mask_from_len() { local l="$1"; echo $(( (0xFFFFFFFF << (32-l)) & 0xFFFFFFFF )); }
+mask_from_len() {
+  local l="$1"
+  [[ "$l" =~ ^[0-9]+$ ]] && (( 10#$l >= 0 && 10#$l <= 32 )) || return 1
+  if (( 10#$l == 0 )); then
+    echo 0
+  else
+    echo $(( (0xFFFFFFFF << (32 - 10#$l)) & 0xFFFFFFFF ))
+  fi
+}
 
 cidr_contains_ip() {
   local ip="$1" cidr="$2" net="${cidr%/*}" len="${cidr#*/}"
-  local ipi neti mask; ipi=$(ipv4_to_int "$ip"); neti=$(ipv4_to_int "$net"); mask=$(mask_from_len "$len")
+  local ipi neti mask
+  ipi=$(ipv4_to_int "$ip") || return 1
+  neti=$(ipv4_to_int "$net") || return 1
+  mask=$(mask_from_len "$len") || return 1
   (( (ipi & mask) == (neti & mask) ))
 }
 
@@ -1908,7 +2008,7 @@ repo_stage_update() {
     if repo_download_archive "$tar_url" "$archive" && \
        repo_extract_archive "$archive" "$tmp" && \
        mv "$tmp/$REPO_ARCHIVE_ROOT" "$NEXT_DIR"; then
-      rm -f "$archive"
+      rm -rf "$tmp"
       WORK_DIR="$NEXT_DIR"
       NEED_SWITCH=1
       echo "✅ [$name] next 目录已准备：$NEXT_DIR"
@@ -1931,7 +2031,7 @@ repo_stage_update() {
   if repo_download_archive "$tar_url" "$archive" && \
      repo_extract_archive "$archive" "$tmp" && \
      mv "$tmp/$REPO_ARCHIVE_ROOT" "$TARGET_DIR"; then
-    rm -f "$archive"
+    rm -rf "$tmp"
     WORK_DIR="$TARGET_DIR"
     NEED_SWITCH=0
     return 0

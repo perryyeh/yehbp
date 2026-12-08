@@ -65,6 +65,7 @@ VOD_CACHE_KEEP = 96
 MAX_MANIFEST = 6 * 1024 * 1024
 MAX_SEGMENT = 64 * 1024 * 1024
 SEGMENT_RELATIVE = '../../s/'
+TZ_CST = dt.timezone(dt.timedelta(hours=8))
 
 _state_lock = threading.RLock()
 _refresh_lock = threading.Lock()
@@ -78,7 +79,14 @@ _stop = threading.Event()
 def log(message):
     text = sanitise(message)
     with _log_lock:
-        print(f'TVOD {time.strftime("%F %T")} {text}', flush=True)
+        stamp = dt.datetime.now(TZ_CST).strftime('%F %T')
+        print(f'TVOD {stamp} {text}', flush=True)
+
+
+def ensure_tz(moment):
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=TZ_CST)
+    return moment.astimezone(TZ_CST)
 
 
 def sanitise(value):
@@ -531,6 +539,8 @@ def channel_index_from(directory):
 
 def build_session():
     rt = runtime()
+    raw_min = rt.bridge.get('min_channels', 1) if isinstance(rt.bridge, dict) else 1
+    min_channels = raw_min if isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min >= 1 else 1
     # 1) 复用现有工具保存的门户会话。
     try:
         payload = rt.iptv.read_json(str(rt.session_path))
@@ -538,7 +548,7 @@ def build_session():
         host, referer = rt.iptv.restore_portal(rt.config, payload, client)
         directory = rt.iptv.directory_from_portal(client, host, referer)
         index = channel_index_from(directory)
-        if len(index) < 100:
+        if len(index) < min_channels:
             raise ValueError('portal directory incomplete')
         session = Session(payload, host, referer, index)
         log(f'session reused channels={len(index)}')
@@ -555,10 +565,16 @@ def build_session():
     payload = rt.iptv.portal_session_payload(rt.config, context)
     host, referer = rt.iptv.restore_portal(rt.config, payload, context['http'])
     index = channel_index_from(directory)
-    if len(index) < 100:
+    if len(index) < min_channels:
         raise ValueError('portal directory incomplete after login')
     session = Session(payload, host, referer, index)
-    atomic_json(rt.session_path, payload, 0o600)
+    try:
+        with rt.iptv.lock(rt.directory, '.iptv.lock'):
+            atomic_json(rt.session_path, payload, 0o600)
+    except rt.iptv.SafeError as exc:
+        if '正在执行' not in str(exc):
+            raise
+        log('session save skipped (lock busy)')
     log(f'session created channels={len(index)}')
     return session
 
@@ -625,7 +641,8 @@ def post_ajax(fields, deadline=60):
 def reload_channel_index():
     rt = runtime()
     try:
-        mtime = rt.channel_path.stat().st_mtime
+        info = rt.channel_path.stat()
+        mtime = (info.st_mtime_ns, info.st_size)
     except OSError:
         with _state_lock:
             return rt.channel_index or {}
@@ -642,7 +659,8 @@ def reload_channel_index():
 def reload_catchup_map():
     rt = runtime()
     try:
-        mtime = rt.catchup_path.stat().st_mtime
+        info = rt.catchup_path.stat()
+        mtime = (info.st_mtime_ns, info.st_size)
     except OSError:
         with _state_lock:
             return rt.catchup_map or {}
@@ -668,13 +686,17 @@ def reload_m3u_map():
     """把回看地址路径末段映射回 [(mix, 直播地址 netloc), ...]。"""
     rt = runtime()
     try:
-        mtime = max(rt.playlist.stat().st_mtime, rt.catchup_path.stat().st_mtime)
+        catchup_info = rt.catchup_path.stat()
+        catchup_stamp = (catchup_info.st_mtime_ns, catchup_info.st_size)
     except OSError:
-        try:
-            mtime = rt.catchup_path.stat().st_mtime
-        except OSError:
-            with _state_lock:
-                return rt.m3u_map or {}
+        with _state_lock:
+            return rt.m3u_map or {}
+    try:
+        channel_info = rt.channel_path.stat()
+        channel_stamp = (channel_info.st_mtime_ns, channel_info.st_size)
+    except OSError:
+        channel_stamp = None
+    mtime = (catchup_stamp, channel_stamp)
     with _state_lock:
         if rt.m3u_map is not None and mtime == rt.m3u_mtime:
             return rt.m3u_map
@@ -746,7 +768,7 @@ def catchup_mix(url, live_url=''):
 # 节目单与 TVOD
 
 def local_midnight(day):
-    return dt.datetime.combine(day, dt.time.min)
+    return dt.datetime.combine(day, dt.time.min, tzinfo=TZ_CST)
 
 
 def fetch_program_rows(mix, day):
@@ -796,6 +818,8 @@ TAIL_SLACK_MS = 90_000
 
 def find_program(mix, begin, end):
     rt = runtime()
+    begin = ensure_tz(begin)
+    end = ensure_tz(end)
     begin_ms = int(begin.timestamp() * 1000)
     end_ms = int(end.timestamp() * 1000)
     day = begin.date()
@@ -929,7 +953,7 @@ def get_vod(mix, begin, end):
     with _state_lock:
         rt.vods[key] = record
     save_disk_cache()
-    log(f'TVOD resolved mix={mix} start={dt.datetime.fromtimestamp(start / 1000):%H:%M} '
+    log(f'TVOD resolved mix={mix} start={dt.datetime.fromtimestamp(start / 1000, TZ_CST):%H:%M} '
         f'segments={len(entries)} ended={int(ended)}')
     return key, record, program
 
@@ -1141,6 +1165,8 @@ def fallback_url(mix, begin, end):
     url = rt.rtp2http + rt.replay + host + ':' + str(parsed.port or 554) + (parsed.path or '/')
     if parsed.query:
         url += '?' + parsed.query
+    begin = ensure_tz(begin)
+    end = ensure_tz(end)
     url += ('&' if '?' in url else '?') + 'playseek=' + \
         begin.strftime('%Y%m%d%H%M%S') + '-' + end.strftime('%Y%m%d%H%M%S')
     return url
@@ -1240,9 +1266,12 @@ class Handler(BaseHTTPRequestHandler):
         requested = PLAYSEEK.fullmatch(query.get('playseek', [''])[0])
         if not requested:
             return self.send_text(400, 'bad playseek')
-        begin, end = [dt.datetime.strptime(value, '%Y%m%d%H%M%S')
-                      for value in requested.groups()]
-        now = dt.datetime.now()
+        try:
+            begin, end = [dt.datetime.strptime(value, '%Y%m%d%H%M%S').replace(tzinfo=TZ_CST)
+                          for value in requested.groups()]
+        except ValueError:
+            return self.send_text(400, 'bad playseek')
+        now = dt.datetime.now(TZ_CST)
         if begin >= end or begin > now + dt.timedelta(minutes=1):
             return self.send_text(400, 'invalid window')
         if (now - begin).days > 7:
@@ -1308,7 +1337,7 @@ class Handler(BaseHTTPRequestHandler):
             lines.append(f'#EXTINF:{duration:.3f},')
             lines.append(f'{SEGMENT_RELATIVE}{key}/{pos}.ts')
         lines.append('#EXT-X-ENDLIST')
-        log(f'catchup mix={mix} program={dt.datetime.fromtimestamp(program_start / 1000):%H:%M:%S} '
+        log(f'catchup mix={mix} program={dt.datetime.fromtimestamp(program_start / 1000, TZ_CST):%H:%M:%S} '
             f'from={start_index} emitted={emitted or 1}')
         return self._send(200, ('\n'.join(lines) + '\n').encode('utf-8'),
                           'application/x-mpegURL')

@@ -18,12 +18,19 @@ configure_openwrt_dockcheck_cron() {
 
     tmp="$(mktemp /tmp/${APP_NAME}.dockcheck-cron.XXXXXX)" || return 1
     trap 'rm -f "$tmp"' RETURN
-    [ -f "$cron_file" ] && grep -F -v "$OPENWRT_DOCKCHECK_CRON_TAG" "$cron_file" > "$tmp" || :
+    if [ -f "$cron_file" ]; then
+        local grep_rc=0
+        grep -F -v "$OPENWRT_DOCKCHECK_CRON_TAG" "$cron_file" > "$tmp" || grep_rc=$?
+        if [ "$grep_rc" -gt 1 ]; then
+            echo "❌ 读取或过滤 crontab 失败（grep 退出码：${grep_rc}）。"
+            return 1
+        fi
+    fi
 
     if [[ "$enable" =~ ^[Yy]$ ]]; then
         hour="${update_time%:*}"
         minute="${update_time#*:}"
-        printf '%s %s * * * %s %s\n' "$minute" "$hour" "$base_dir/docker-auto-update.sh" "$OPENWRT_DOCKCHECK_CRON_TAG" >> "$tmp"
+        printf '%s %s * * * %s %s\n' "$minute" "$hour" "$base_dir/docker-auto-update.sh" "$OPENWRT_DOCKCHECK_CRON_TAG" >> "$tmp" || return 1
     fi
 
     if [ ! -f "$cron_file" ] || ! cmp -s "$tmp" "$cron_file"; then
@@ -157,26 +164,80 @@ install_dockcheck_auto_update() {
 
     echo "📁 安装目录：$base_dir"
     echo "⬇️ 下载 Dockcheck（上游 mag37/dockcheck）..."
-    yehbp_curl --connect-timeout 10 --max-time 60 -fsSL "$DOCKCHECK_URL" -o "$base_dir/dockcheck.sh" || {
+    local dockcheck_tmp
+    dockcheck_tmp="$(mktemp "$base_dir/.dockcheck.sh.XXXXXX")" || return 1
+    if ! yehbp_curl --connect-timeout 10 --max-time 60 -fsSL "$DOCKCHECK_URL" -o "$dockcheck_tmp" || [ ! -s "$dockcheck_tmp" ]; then
+        rm -f -- "$dockcheck_tmp"
         echo "❌ 上游 Dockcheck 下载失败。"
         return 1
-    }
-    chmod 0755 "$base_dir/dockcheck.sh"
-    bash -n "$base_dir/dockcheck.sh" || return 1
+    fi
+    if ! bash -n "$dockcheck_tmp"; then
+        rm -f -- "$dockcheck_tmp"
+        echo "❌ 上游 Dockcheck 语法校验失败。"
+        return 1
+    fi
+    if ! chmod 0755 "$dockcheck_tmp" || ! mv -f -- "$dockcheck_tmp" "$base_dir/dockcheck.sh"; then
+        rm -f -- "$dockcheck_tmp"
+        echo "❌ 写入 Dockcheck 失败。"
+        return 1
+    fi
 
     if ! command -v regctl >/dev/null 2>&1 && [ ! -x "$base_dir/bin/regctl" ]; then
-        local arch reg_arch
+        local arch reg_arch regctl_name regctl_url regctl_tmp checksum_tmp expected_sha actual_sha
         arch="$(uname -m)"
         case "$arch" in
             x86_64|amd64) reg_arch=amd64 ;;
             aarch64|arm64) reg_arch=arm64 ;;
             *) echo "❌ 不支持的 CPU 架构：$arch"; return 1 ;;
         esac
+        regctl_name="regctl-linux-${reg_arch}"
+        regctl_url="https://github.com/regclient/regclient/releases/latest/download/${regctl_name}"
         echo "⬇️ 下载 regctl ($reg_arch)..."
-        yehbp_curl --connect-timeout 20 --max-time 180 -fL \
-            "https://github.com/regclient/regclient/releases/latest/download/regctl-linux-${reg_arch}" \
-            -o "$base_dir/bin/regctl" || return 1
-        chmod 0755 "$base_dir/bin/regctl"
+        regctl_tmp="$(mktemp "$base_dir/bin/.regctl.XXXXXX")" || return 1
+        if ! yehbp_curl --connect-timeout 20 --max-time 180 -fL "$regctl_url" -o "$regctl_tmp" || [ ! -s "$regctl_tmp" ]; then
+            rm -f -- "$regctl_tmp"
+            echo "❌ regctl 下载失败或文件为空。"
+            return 1
+        fi
+        checksum_tmp="$(mktemp "$base_dir/bin/.regctl-checksums.XXXXXX" 2>/dev/null || true)"
+        if [ -n "$checksum_tmp" ]; then
+            expected_sha=""
+            if yehbp_curl --connect-timeout 15 --max-time 30 -fsSL \
+                "https://github.com/regclient/regclient/releases/latest/download/checksums.txt" \
+                -o "$checksum_tmp" 2>/dev/null; then
+                expected_sha="$(awk -v target="$regctl_name" '$2 == target || $2 == ("*" target) || $2 == ("./" target) {print $1; exit}' "$checksum_tmp" 2>/dev/null || true)"
+            fi
+            rm -f -- "$checksum_tmp"
+            if [[ "$expected_sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+                actual_sha=""
+                if command -v sha256sum >/dev/null 2>&1; then
+                    actual_sha="$(sha256sum "$regctl_tmp" | awk '{print $1}')"
+                elif command -v shasum >/dev/null 2>&1; then
+                    actual_sha="$(shasum -a 256 "$regctl_tmp" | awk '{print $1}')"
+                fi
+                if [ -n "$actual_sha" ]; then
+                    if [ "$(printf '%s' "$actual_sha" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')" ]; then
+                        rm -f -- "$regctl_tmp"
+                        echo "❌ regctl SHA-256 校验失败（预期：$expected_sha，实际：$actual_sha）。"
+                        return 1
+                    fi
+                else
+                    echo "⚠️ 未检测到 sha256sum/shasum，跳过 regctl SHA-256 校验。"
+                fi
+            else
+                echo "⚠️ 未能从上游获取 regctl checksums，跳过 SHA-256 校验。"
+            fi
+        fi
+        if ! chmod 0755 "$regctl_tmp" || ! "$regctl_tmp" version >/dev/null 2>&1; then
+            rm -f -- "$regctl_tmp"
+            echo "❌ 下载的 regctl 不可执行或已损坏。"
+            return 1
+        fi
+        if ! mv -f -- "$regctl_tmp" "$base_dir/bin/regctl"; then
+            rm -f -- "$regctl_tmp"
+            echo "❌ 安装 regctl 失败。"
+            return 1
+        fi
     fi
 
     echo "⬇️ 下载 Dockcheck 配套组件..."
@@ -244,11 +305,15 @@ install_dockcheck_auto_update() {
     elif command -v systemctl >/dev/null 2>&1; then
         cp "$base_dir/docker-auto-update.service" /etc/systemd/system/docker-auto-update.service
         cp "$base_dir/docker-auto-update.timer" /etc/systemd/system/docker-auto-update.timer
-        systemd-analyze verify /etc/systemd/system/docker-auto-update.service /etc/systemd/system/docker-auto-update.timer >/dev/null 2>&1 || {
-            echo "❌ systemd unit 校验失败："
-            systemd-analyze verify /etc/systemd/system/docker-auto-update.service /etc/systemd/system/docker-auto-update.timer
-            return 1
-        }
+        if command -v systemd-analyze >/dev/null 2>&1; then
+            systemd-analyze verify /etc/systemd/system/docker-auto-update.service /etc/systemd/system/docker-auto-update.timer >/dev/null 2>&1 || {
+                echo "❌ systemd unit 校验失败："
+                systemd-analyze verify /etc/systemd/system/docker-auto-update.service /etc/systemd/system/docker-auto-update.timer
+                return 1
+            }
+        else
+            echo "⚠️ 未检测到 systemd-analyze，跳过 systemd unit 校验。"
+        fi
         systemctl daemon-reload
         if [[ "$enable_timer" =~ ^[Yy]$ ]]; then
             systemctl enable --now docker-auto-update.timer
