@@ -158,14 +158,14 @@ class M3TvodTests(unittest.TestCase):
 
 class M5ToM12AndLowFixesTests(unittest.TestCase):
     def test_m5_portainer_staged_compose_validation_and_rollback(self):
-        src = (REPO / "assets/portainer/manage.sh").read_text(encoding="utf-8")
+        src = (REPO / "install.sh").read_text(encoding="utf-8")
         fn = src.split("_portainer_deploy_staged_compose()", 1)[1]
         self.assertIn('config >/dev/null', fn)
         self.assertIn('未修改现役容器与目录', fn)
         self.assertIn('backup_cname=', fn)
 
     def test_m6_openwrt_docker_datadir_guards(self):
-        src = (REPO / "assets/docker-ops/manage.sh").read_text(encoding="utf-8")
+        src = (REPO / "install.sh").read_text(encoding="utf-8")
         fn = src.split("migrate_docker_datadir_openwrt()", 1)[1]
         for marker in ("docker_migration_guard", "目标目录不能为空白路径"):
             self.assertIn(marker, fn)
@@ -174,7 +174,7 @@ class M5ToM12AndLowFixesTests(unittest.TestCase):
         self.assertRegex(fn, r'非空|不为空')
 
     def test_m7_dockcheck_validation_systemd_and_openwrt_cron_grep_rc(self):
-        src = (REPO / "assets/docker-auto-update/manage.sh").read_text(encoding="utf-8")
+        src = (REPO / "install.sh").read_text(encoding="utf-8")
         self.assertIn('bash -n', src)
         self.assertIn('systemd-analyze', src)
         cron_fn = src.split("configure_openwrt_dockcheck_cron()", 1)[1].split("\n}\n", 1)[0]
@@ -256,15 +256,14 @@ require_curl_for_configured_proxy
         self.assertIn("已自动清理刚创建的 VLAN profile", rtp)
 
     def test_m12_install_docker_sudo_no_retry_all_errors_macvlan_restore(self):
-        ops = (REPO / "assets/docker-ops/manage.sh").read_text(encoding="utf-8")
+        ops = (REPO / "install.sh").read_text(encoding="utf-8")
         self.assertIn("docker.asc", ops)
         self.assertRegex(ops, r'sudo.*docker\.asc|tee.*docker\.asc')
         restore_fn = ops.split("restore_docker_compose_project()", 1)[1]
         self.assertIn("-p", restore_fn)
         self.assertIn("-f", restore_fn)
 
-        macvlan = (REPO / "assets/macvlan/manage.sh").read_text(encoding="utf-8")
-        clean_fn = macvlan.split("clean_macvlan_network()", 1)[1]
+        clean_fn = ops.split("clean_macvlan_network()", 1)[1]
         self.assertIn("docker network disconnect", clean_fn)
 
         # No executable --retry-all-errors anywhere in shell scripts (comments excluded)
@@ -292,9 +291,9 @@ require_curl_for_configured_proxy
         self.assertIn("iptv.py", output)
 
     def test_l3_boundary_replacement_does_not_corrupt_10_0_0_10(self):
-        src = (REPO / "assets/docker-apps/installers.sh").read_text(encoding="utf-8")
+        src = (REPO / "install.sh").read_text(encoding="utf-8")
         self.assertIn(r"(^|[^0-9.])10\.0\.0\.1([^0-9.]|$)", src)
-        # Runtime check with sed -E using the exact boundary pattern from installers.sh
+        # Runtime check with sed -E using the exact boundary pattern from install.sh
         res = subprocess.run(
             [
                 "sed",
@@ -310,7 +309,7 @@ require_curl_for_configured_proxy
         self.assertEqual(res.stdout, "gw=192.168.50.1\nhost=10.0.0.10\n")
 
     def test_l4_read_mihomo_manual_endpoint_validation(self):
-        installers_src = (REPO / "assets/docker-apps/installers.sh").read_text(encoding="utf-8")
+        installers_src = (REPO / "install.sh").read_text(encoding="utf-8")
         fn_body = (
             "read_mihomo_manual_endpoint()"
             + installers_src.split("read_mihomo_manual_endpoint()", 1)[1].split("\n}\n", 1)[0]

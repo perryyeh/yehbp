@@ -9,9 +9,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALLERS_PATH = ROOT / 'assets/docker-apps/installers.sh'
-MACVLAN_PATH = ROOT / 'assets/macvlan/manage.sh'
-SOURCE = "\n".join(p.read_text() for p in (ROOT / 'install.sh', MACVLAN_PATH, INSTALLERS_PATH))
+INSTALL_PATH = ROOT / 'install.sh'
+SOURCE = INSTALL_PATH.read_text()
 BASHES = list(dict.fromkeys(p for p in ['/bin/bash', shutil.which('bash'), '/opt/homebrew/bin/bash'] if p and Path(p).exists()))
 
 
@@ -61,7 +60,7 @@ calculate_ip_mac "$arg" && exit 12
                      'install_mihomo', 'install_ddnsgo', 'install_lucky']:
             for fail_at in ([1, 2] if name == 'install_adguardhome' else [1]):
                 with self.subTest(name=name, fail_at=fail_at):
-                    code = f'source "{INSTALLERS_PATH}"\n' + '''
+                    code = f'source "{INSTALL_PATH}"\n' + '''
 select_macvlan_or_exit() { SELECTED_MACVLAN=chosen; }
 prompt_ipv4_last_octet() { echo 10; }
 select_mihomo_upstream() { MIHOMO_ENDPOINT4=192.0.2.2:53; }
@@ -344,7 +343,7 @@ class TextTests(unittest.TestCase):
                 self.file.write_text(COMPOSE)
                 for template in ['compose.host.yaml', 'config.host.yaml']:
                     Path(self.temp.name, template).write_text(COMPOSE)
-                code = f'source "{INSTALLERS_PATH}"\n' + r'''
+                code = f'source "{INSTALL_PATH}"\n' + r'''
 select_macvlan_or_exit() { SELECTED_MACVLAN=chosen; }
 macvlan_ipv6_enabled() { return 1; }
 prompt_ipv4_last_octet() { echo 10; }

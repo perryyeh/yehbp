@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SOURCE = (Path(__file__).resolve().parents[1] / "assets/docker-ops/manage.sh").read_text()
+SOURCE = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
 SCRATCH = os.environ.get("TMPDIR")
 
 

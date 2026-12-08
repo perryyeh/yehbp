@@ -1,6 +1,7 @@
-"""Regression tests for install.sh modular split, Docker app skeleton, and H5-H11 fixes."""
+"""Regression tests for single-file self-contained install.sh, asset loader, Docker app skeleton, and H5-H11 fixes."""
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -10,11 +11,6 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 SCRATCH = os.environ.get('TMPDIR')
 INSTALL = REPO / 'install.sh'
-SYSTEM_OPS = REPO / 'assets/system/ops.sh'
-MACVLAN_MANAGE = REPO / 'assets/macvlan/manage.sh'
-DOCKER_APPS = REPO / 'assets/docker-apps/installers.sh'
-PORTAINER_MANAGE = REPO / 'assets/portainer/manage.sh'
-DOCKER_OPS = REPO / 'assets/docker-ops/manage.sh'
 MIHOMO_SUB = REPO / 'assets/mihomo/subscription.sh'
 NATIVE_MIHOMO_SUB = REPO / 'assets/mihomo/native-subscription.sh'
 
@@ -47,30 +43,54 @@ class ModuleLoaderTests(unittest.TestCase):
     def loader_helpers(self):
         return '\n'.join(
             extract_function(INSTALL, fn)
-            for fn in ('yehbp_local_asset_path', 'yehbp_load_asset', 'yehbp_load_module')
+            for fn in (
+                'yehbp_local_asset_path',
+                'yehbp_sha256_file',
+                'yehbp_expected_asset_sha256',
+                'yehbp_verify_asset_sha256',
+                'yehbp_load_asset',
+            )
         )
 
-    def test_local_repo_loads_without_network_and_caches_per_session(self):
+    def test_single_file_install_is_self_contained_without_assets_or_network(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as box:
+            standalone = Path(box) / 'yehbp'
+            shutil.copyfile(INSTALL, standalone)
+            code = f'''
+source "{standalone}" || exit 1
+download_yehbp_asset() {{ echo UNEXPECTED_NETWORK; return 99; }}
+for fn in \
+    format_disk \
+    optimize_journald_to_volatile \
+    create_macvlan_bridge \
+    yehbp_install_compose_app \
+    install_portainer \
+    configure_portainer_agent_secret_one \
+    install_dockcheck_auto_update \
+    delete_docker_container_and_image \
+    migrate_docker_datadir_openwrt
+do
+    declare -F "$fn" >/dev/null || {{ echo "MISSING:$fn"; exit 2; }}
+done
+echo OK
+'''
+            r = run_bash(code)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('OK', r.stdout)
+            self.assertNotIn('UNEXPECTED', r.stdout + r.stderr)
+
+    def test_local_repo_loads_independent_assets_without_network(self):
         code = self.loader_helpers() + f'''
 YEHBP_SCRIPT_DIR="{REPO}"
-YEHBP_LOADED_MODULES=""
 download_yehbp_asset() {{ echo UNEXPECTED_NETWORK; return 99; }}
-yehbp_load_module "assets/system/ops.sh" "系统运维模块" || exit 1
-declare -F format_disk >/dev/null || exit 2
-declare -F optimize_journald_to_volatile >/dev/null || exit 3
-yehbp_load_module "assets/macvlan/manage.sh" "macvlan 管理模块" || exit 4
-declare -F create_macvlan_bridge >/dev/null || exit 5
-yehbp_load_module "assets/docker-apps/installers.sh" "Docker 应用安装模块" || exit 6
-declare -F yehbp_install_compose_app >/dev/null || exit 7
-yehbp_load_module "assets/portainer/manage.sh" "Portainer 管理模块" || exit 8
-declare -F configure_portainer_agent_secret_one >/dev/null || exit 9
-yehbp_load_module "assets/docker-auto-update/manage.sh" "Dockcheck 自动更新模块" || exit 10
-declare -F install_dockcheck_auto_update >/dev/null || exit 11
-yehbp_load_module "assets/docker-ops/manage.sh" "Docker 运维管理模块" || exit 12
-declare -F delete_docker_container_and_image >/dev/null || exit 13
-# Second load must hit in-memory cache without re-sourcing or downloading.
-yehbp_load_asset() {{ echo UNEXPECTED_RELOAD; return 98; }}
-yehbp_load_module "assets/system/ops.sh" "系统运维模块" || exit 14
+yehbp_load_asset "assets/mosdns/schedule.sh" "mosdns 规则计划脚本" || exit 1
+declare -F mosdns_offer_rule_configuration >/dev/null || exit 2
+yehbp_load_asset "assets/iptv/rtp2httpd.sh" "rtp2httpd 功能脚本" || exit 3
+declare -F rtp2httpd_show_config >/dev/null || exit 4
+yehbp_load_asset "assets/mihomo/subscription.sh" "Mihomo 外部订阅功能脚本" || exit 5
+declare -F mihomo_subscription_add_or_replace >/dev/null || exit 6
+yehbp_load_asset "assets/mihomo/native-subscription.sh" "原生 Mihomo 订阅功能脚本" || exit 7
+declare -F manage_native_mihomo_subscription_menu >/dev/null || exit 8
 echo OK
 '''
         r = run_bash(code)
@@ -78,26 +98,39 @@ echo OK
         self.assertIn('OK', r.stdout)
         self.assertNotIn('UNEXPECTED', r.stdout + r.stderr)
 
-    def test_standalone_binary_falls_back_to_remote_download_and_cleans_temp(self):
+    def test_standalone_binary_falls_back_to_remote_download_verifies_sha256_and_cleans_temp(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as box:
             tmp = Path(box) / 'tmp'
             tmp.mkdir()
             code = self.loader_helpers() + f'''
 YEHBP_SCRIPT_DIR="{box}/standalone-bin"
-YEHBP_LOADED_MODULES=""
+YEHBP_ASSET_REF="main"
 TMPDIR="{tmp}"
 download_yehbp_asset() {{
     echo "FETCH:$1"
     cp "{REPO}/$1" "$2"
 }}
-yehbp_load_module "assets/system/ops.sh" "系统运维模块" || exit 1
-declare -F format_disk >/dev/null || exit 2
-# Second call must not fetch again.
-yehbp_load_module "assets/system/ops.sh" "系统运维模块" || exit 3
+yehbp_load_asset "assets/mosdns/schedule.sh" "mosdns 规则计划脚本" || exit 1
+declare -F mosdns_offer_rule_configuration >/dev/null || exit 2
 '''
             r = run_bash(code)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(r.stdout.count('FETCH:assets/system/ops.sh'), 1)
+            self.assertEqual(r.stdout.count('FETCH:assets/mosdns/schedule.sh'), 1)
+            self.assertEqual(list(tmp.glob('yehbp-asset.*')), [])
+
+            # Tampered remote payload must fail SHA-256 verification and clean temp file.
+            tampered_code = self.loader_helpers() + f'''
+YEHBP_SCRIPT_DIR="{box}/standalone-bin"
+YEHBP_ASSET_REF="main"
+TMPDIR="{tmp}"
+download_yehbp_asset() {{
+    printf '#!/bin/bash\\necho tampered\\n' > "$2"
+}}
+yehbp_load_asset "assets/mosdns/schedule.sh" "mosdns 规则计划脚本"
+'''
+            r_bad = run_bash(tampered_code)
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertIn('SHA-256 校验失败', r_bad.stdout + r_bad.stderr)
             self.assertEqual(list(tmp.glob('yehbp-asset.*')), [])
 
 
@@ -127,7 +160,7 @@ class SkeletonH10AndPwdTests(unittest.TestCase):
                 (work_dir / 'AdGuardHome.yaml').write_text('dns:\n  upstream_dns:\n    - 10.0.1.119:53\n')
 
                 code = f'''
-source "{DOCKER_APPS}"
+source "{INSTALL}"
 write_env_file() {{
     local path="$1" line; shift
     : > "$path" || return 1
@@ -169,7 +202,7 @@ echo "PWD_OK"
 class H5FormatDiskTests(unittest.TestCase):
     def run_format(self, stdin, extra_mocks='', fstab_path=None):
         code = f'''
-source "{SYSTEM_OPS}"
+source "{INSTALL}"
 YEHBP_FSTAB_PATH="{fstab_path}"
 sudo() {{ "$@"; }}
 sleep() {{ :; }}
@@ -258,7 +291,7 @@ class H6DeleteContainerTests(unittest.TestCase):
 
             # Safe dir test: two containers share shared_dir, bound image ID differs from tag.
             code = f'''
-source "{DOCKER_OPS}"
+source "{INSTALL}"
 docker() {{
     case "$*" in
         info) return 0 ;;
@@ -306,7 +339,7 @@ delete_docker_container_and_image
             link = root / 'link'
             link.symlink_to(app)
             code = f'''
-source "{DOCKER_OPS}"
+source "{INSTALL}"
 HOME="{root}"
 for bad in "/" "/etc" "/root" "/var" "/usr" "/tmp" "{root}" "{dockerapps}" "{link}"; do
     if is_safe_compose_dir_to_delete "$bad"; then
@@ -331,7 +364,7 @@ class H7MacvlanBridgeSysctlAndLocalsTests(unittest.TestCase):
             sysd_dir.mkdir()
             code = (
                 '\n'.join(extract_function(INSTALL, fn) for fn in ('ipv4_to_int', 'mask_from_len', 'cidr_last_usable_ipv4', 'ip_to_mac'))
-                + f'\nsource "{MACVLAN_MANAGE}"\n'
+                + f'\nsource "{INSTALL}"\n'
                 + f'''
 YEHBP_BRIDGE_BIN_DIR="{bin_dir}"
 YEHBP_SYSTEMD_DIR="{sysd_dir}"
@@ -374,7 +407,7 @@ class H8UmaskIsolationTests(unittest.TestCase):
             comp_file = comp_dir / 'compose.yaml'
             comp_file.write_text('services:\n  portainer:\n    container_name: portainer\n    image: portainer/portainer-ce:lts\n')
             code = f'''
-source "{PORTAINER_MANAGE}"
+source "{INSTALL}"
 PORTAINER_AGENT_SECRET="my-secret-value"
 docker() {{
     case "$*" in
@@ -454,13 +487,14 @@ class H9JournaldVolatileTests(unittest.TestCase):
         (journal_dir / 'system.journal').write_text('old-logs')
 
         # Override EUID check via copy in memory for unprivileged sandbox test.
-        src = SYSTEM_OPS.read_text().replace('${EUID:-$(id -u)}', '0')
+        src = INSTALL.read_text().replace('${EUID:-$(id -u)}', '0')
         analyze_mock = (
             f'systemd-analyze() {{ printf "[Journal]\\nStorage={analyze_storage}\\n"; }}\n'
             if has_analyze else
             'command() { if [ "$1" = -v ] && [ "$2" = systemd-analyze ]; then return 1; fi; builtin command "$@"; }\n'
         )
         code = f'''
+YEHBP_SOURCE_ONLY=1
 {src}
 YEHBP_JOURNALD_CONF="{conf}"
 YEHBP_JOURNALD_DROPIN_DIR="{dropin_dir}"

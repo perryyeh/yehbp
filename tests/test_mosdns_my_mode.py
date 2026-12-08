@@ -9,7 +9,6 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 ASSET = REPO / "assets/mosdns/schedule.sh"
-INSTALLERS = REPO / "assets/docker-apps/installers.sh"
 INSTALL = REPO / "install.sh"
 
 
@@ -210,8 +209,8 @@ class MosdnsScheduleTests(unittest.TestCase):
 
     def run_installer(self, inputs, deploy_rc=0, restart_rc=0):
         script = textwrap.dedent(f"""\
+            source "{INSTALL}"
             source "{ASSET}"
-            source "{INSTALLERS}"
             write_env_file() {{
                 local path="$1" line; shift
                 : > "$path" || return 1
@@ -331,12 +330,11 @@ class MosdnsScheduleTests(unittest.TestCase):
 
     def test_installer_menu_points_at_schedule_asset(self):
         text = INSTALL.read_text()
-        installers_text = INSTALLERS.read_text()
         self.assertIn('echo "19）安装/设置 mosdns"', text)
-        self.assertIn("19) load_docker_apps_module && mosdns_menu ;;", text)
+        self.assertIn("19) mosdns_menu ;;", text)
         self.assertIn("assets/mosdns/schedule.sh", text)
-        self.assertIn("mosdns_offer_rule_configuration", installers_text)
-        self.assertNotIn("每天自动合并并上报 my 名单", text + installers_text)
+        self.assertIn("mosdns_offer_rule_configuration", text)
+        self.assertNotIn("每天自动合并并上报 my 名单", text)
 
 
 if __name__ == "__main__":
