@@ -70,19 +70,8 @@ _state_lock = threading.RLock()
 _refresh_lock = threading.Lock()
 _cache_write_lock = threading.Lock()
 _log_lock = threading.Lock()
-_session = None
-_programs = {}
-_vods = {}
-_m3u_map = None
-_m3u_mtime = 0
-_catchup_map = None
-_catchup_mtime = 0
-_channel_index = None
-_channel_mtime = 0
 _runtime = None
 _iptv_module = None
-_portal_class = None
-_started = 0.0
 _stop = threading.Event()
 
 
@@ -139,11 +128,24 @@ class Runtime:
     __slots__ = ('name', 'directory', 'config', 'bridge', 'iptv', 'interface',
                  'rtp2http', 'live', 'replay', 'seek', 'playlist', 'host', 'port',
                  'public_base', 'media_nets', 'catchup_path', 'channel_path',
-                 'session_path', 'cache_path')
+                 'session_path', 'cache_path', 'portal_class', 'session',
+                 'programs', 'vods', 'm3u_map', 'm3u_mtime', 'catchup_map',
+                 'catchup_mtime', 'channel_index', 'channel_mtime', 'started')
 
     def __init__(self, **values):
         for key in self.__slots__:
             setattr(self, key, values.get(key))
+        self.portal_class = None
+        self.session = None
+        self.programs = {}
+        self.vods = {}
+        self.m3u_map = None
+        self.m3u_mtime = 0
+        self.catchup_map = None
+        self.catchup_mtime = 0
+        self.channel_index = None
+        self.channel_mtime = 0
+        self.started = time.monotonic()
 
     @property
     def default_base(self):
@@ -204,7 +206,7 @@ def valid_public_base(value):
 def configure(name, host=None, port=None, playlist=None, public_base=None,
               allow_media=None, config_dir=None):
     """读取配置目录并初始化运行期状态；不会发起任何网络请求。"""
-    global _runtime, _portal_class, _started
+    global _runtime
     if not name or not CONFIG_NAME.fullmatch(name):
         raise ValueError('config 必须是单个目录名，例如 tel')
     directory = Path(config_dir) if config_dir else Path(__file__).resolve().parent / name
@@ -222,13 +224,23 @@ def configure(name, host=None, port=None, playlist=None, public_base=None,
             raise ValueError('tvod-bridge.json 必须是 JSON 对象')
         bridge = loaded
 
-    chosen_host = str(host or bridge.get('bind') or DEFAULT_HOST).strip()
+    raw_host = host if host is not None else bridge.get('bind')
+    if raw_host is None or (host is None and raw_host == ''):
+        chosen_host = DEFAULT_HOST
+    else:
+        chosen_host = str(raw_host).strip()
     if not chosen_host:
         raise ValueError('监听地址不能为空')
-    try:
-        chosen_port = int(port or bridge.get('port') or DEFAULT_PORT)
-    except (TypeError, ValueError):
-        raise ValueError('端口必须是整数') from None
+    raw_port = port if port is not None else bridge.get('port')
+    if raw_port is None or (port is None and raw_port == ''):
+        chosen_port = DEFAULT_PORT
+    else:
+        if isinstance(raw_port, bool):
+            raise ValueError('端口必须是整数')
+        try:
+            chosen_port = int(raw_port)
+        except (TypeError, ValueError):
+            raise ValueError('端口必须是整数') from None
     if not 0 < chosen_port < 65536:
         raise ValueError('端口必须在 1-65535 之间')
 
@@ -265,17 +277,6 @@ def configure(name, host=None, port=None, playlist=None, public_base=None,
         cache_path=directory / 'tvod-cache.json')
     with _state_lock:
         _runtime = Runtime(**values)
-        _portal_class = None
-        _session = None
-        _programs.clear()
-        _vods.clear()
-        _m3u_map = None
-        _m3u_mtime = 0
-        _catchup_map = None
-        _catchup_mtime = 0
-        _channel_index = None
-        _channel_mtime = 0
-    _started = time.monotonic()
     if not values['media_nets']:
         log('media allowlist is empty: upstream media requests are refused (fail closed); '
             'set media_allowlist in tvod-bridge.json or pass --allow-media')
@@ -286,10 +287,10 @@ def configure(name, host=None, port=None, playlist=None, public_base=None,
 # 门户 HTTP：同样使用接口绑定 socket，但去掉信号定时器以便在多线程中使用
 
 def portal_http_class():
-    global _portal_class
-    if _portal_class is not None:
-        return _portal_class
     rt = runtime()
+    with _state_lock:
+        if rt.portal_class is not None:
+            return rt.portal_class
     iptv_mod = rt.iptv
 
     class PortalHTTP(iptv_mod.HTTP):
@@ -336,8 +337,9 @@ def portal_http_class():
             except Exception:
                 raise iptv_mod.SafeError('认证请求失败（网络、超时或响应无效）') from None
 
-    _portal_class = PortalHTTP
-    return _portal_class
+    with _state_lock:
+        rt.portal_class = PortalHTTP
+        return rt.portal_class
 
 
 def new_portal_http(deadline=180):
@@ -354,22 +356,37 @@ class BoundConnection:
     """为一个 http.client 连接创建绑定指定网卡的新 socket。"""
 
     @staticmethod
-    def factory(interface, timeout):
+    def factory(interface, timeout, *, use_tls=False, resolved_ips=None):
         def build(host, port, **kwargs):
             class Conn(http_client.HTTPConnection):
                 def connect(self):
-                    try:
-                        infos = socket.getaddrinfo(self.host, self.port,
-                                                   socket.AF_INET, socket.SOCK_STREAM)
-                    except socket.gaierror:
-                        raise PermissionError('media host resolve failed') from None
+                    if resolved_ips is not None:
+                        targets = []
+                        for raw_ip in resolved_ips:
+                            ip_obj = (raw_ip if isinstance(raw_ip, (ipaddress.IPv4Address, ipaddress.IPv6Address))
+                                      else ipaddress.ip_address(str(raw_ip)))
+                            if ip_obj.version == 4:
+                                targets.append((socket.AF_INET, (str(ip_obj), self.port)))
+                            else:
+                                targets.append((socket.AF_INET6, (str(ip_obj), self.port, 0, 0)))
+                        if not targets:
+                            raise PermissionError('no allowed media address')
+                    else:
+                        try:
+                            infos = socket.getaddrinfo(self.host, self.port,
+                                                       socket.AF_UNSPEC, socket.SOCK_STREAM)
+                        except socket.gaierror:
+                            raise PermissionError('media host resolve failed') from None
+                        targets = [(family, address)
+                                   for family, _type, _proto, _canon, address in infos]
                     last = None
-                    for _family, _type, _proto, _canon, address in infos:
-                        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    for family, address in targets:
+                        sock = socket.socket(family, socket.SOCK_STREAM)
                         sock.settimeout(self.timeout)
                         try:
-                            sock.setsockopt(socket.SOL_SOCKET, 25,
-                                            interface.encode('ascii') + b'\0')
+                            if interface:
+                                sock.setsockopt(socket.SOL_SOCKET, 25,
+                                                interface.encode('ascii') + b'\0')
                             sock.connect(address)
                             self.sock = sock
                             return
@@ -379,12 +396,14 @@ class BoundConnection:
                     raise last or OSError('no usable media address')
 
             class TLS(Conn):
+                default_port = 443
+
                 def connect(self):
                     super().connect()
                     self.sock = ssl.create_default_context().wrap_socket(
                         self.sock, server_hostname=self.host)
 
-            cls = TLS if port == 443 else Conn
+            cls = TLS if use_tls else Conn
             kwargs.pop('timeout', None)
             return cls(host, port, timeout=timeout, **kwargs)
         return build
@@ -406,37 +425,47 @@ def media_ips(host):
     return ips
 
 
-def media_allowed(url, nets=None):
-    """地址必须落在允许列表内；列表为空时一律拒绝。"""
+def resolve_allowed_media(url, nets=None):
+    """校验地址是否落在允许列表内；通过时返回解析后的 IP 列表，否则返回 None。"""
     parsed = up.urlsplit(url)
     if parsed.scheme not in ('http', 'https') or not parsed.hostname:
-        return False
+        return None
     if parsed.username or parsed.password or parsed.fragment:
-        return False
+        return None
     allowed = runtime().media_nets if nets is None else nets
     if not allowed:
-        return False
+        return None
     try:
         ips = media_ips(parsed.hostname)
     except (socket.gaierror, ValueError, OSError):
-        return False
+        return None
     if not ips:
-        return False
-    return all(any(ip in net for net in allowed) for ip in ips)
+        return None
+    if not all(any(ip in net for net in allowed) for ip in ips):
+        return None
+    return ips
+
+
+def media_allowed(url, nets=None):
+    """地址必须落在允许列表内；列表为空时一律拒绝。"""
+    return resolve_allowed_media(url, nets=nets) is not None
 
 
 def open_media(url, timeout=20, headers=None):
-    """最多跟随 5 次跳转，每一跳都重新检查允许列表。"""
+    """最多跟随 5 次跳转，每一跳都重新检查允许列表并复用已校验 IP 防止 DNS 重绑定。"""
     rt = runtime()
     current = url
     for _hop in range(6):
         if not rt.media_nets:
             raise PermissionError('media allowlist is empty (fail closed)')
-        if not media_allowed(current):
+        allowed_ips = resolve_allowed_media(current)
+        if not allowed_ips:
             raise PermissionError('media host outside allowlist')
         parsed = up.urlsplit(current)
-        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-        build = BoundConnection.factory(rt.interface, timeout)
+        use_tls = parsed.scheme == 'https'
+        port = parsed.port or (443 if use_tls else 80)
+        build = BoundConnection.factory(
+            rt.interface, timeout, use_tls=use_tls, resolved_ips=allowed_ips)
         conn = build(parsed.hostname, port)
         path = parsed.path or '/'
         if parsed.query:
@@ -535,35 +564,36 @@ def build_session():
 
 
 def refresh_session(force=False):
-    global _session
+    rt = runtime()
     with _state_lock:
-        current = _session
+        current = rt.session
     if current is not None and not force and time.monotonic() - current.created < SESSION_TTL:
         return current
     with _refresh_lock:
         with _state_lock:
-            current = _session
+            current = rt.session
         if current is not None and not force and time.monotonic() - current.created < SESSION_TTL:
             return current
         session = build_session()
         with _state_lock:
-            _session = session
+            rt.session = session
         return session
 
 
 def get_session():
+    rt = runtime()
     with _state_lock:
-        current = _session
+        current = rt.session
     if current is not None and time.monotonic() - current.created < SESSION_TTL:
         return current
     return refresh_session()
 
 
 def invalidate_session(session):
-    global _session
+    rt = runtime()
     with _state_lock:
-        if _session is session:
-            _session = None
+        if rt.session is session:
+            rt.session = None
 
 
 def post_ajax(fields, deadline=60):
@@ -593,32 +623,32 @@ def post_ajax(fields, deadline=60):
 # 频道与回看元数据
 
 def reload_channel_index():
-    global _channel_index, _channel_mtime
     rt = runtime()
     try:
         mtime = rt.channel_path.stat().st_mtime
     except OSError:
-        return _channel_index or {}
+        with _state_lock:
+            return rt.channel_index or {}
     with _state_lock:
-        if _channel_index is not None and mtime == _channel_mtime:
-            return _channel_index
+        if rt.channel_index is not None and mtime == rt.channel_mtime:
+            return rt.channel_index
     index = channel_index_from(load_json(rt.channel_path))
     with _state_lock:
-        _channel_index = index
-        _channel_mtime = mtime
+        rt.channel_index = index
+        rt.channel_mtime = mtime
     return index
 
 
 def reload_catchup_map():
-    global _catchup_map, _catchup_mtime
     rt = runtime()
     try:
         mtime = rt.catchup_path.stat().st_mtime
     except OSError:
-        return _catchup_map or {}
+        with _state_lock:
+            return rt.catchup_map or {}
     with _state_lock:
-        if _catchup_map is not None and mtime == _catchup_mtime:
-            return _catchup_map
+        if rt.catchup_map is not None and mtime == rt.catchup_mtime:
+            return rt.catchup_map
     rows = load_json(rt.catchup_path)
     mapping = {}
     for row in rows:
@@ -629,14 +659,13 @@ def reload_catchup_map():
         if mix and isinstance(url, str) and url.strip().lower() not in ('', 'null'):
             mapping.setdefault(mix, url)
     with _state_lock:
-        _catchup_map = mapping
-        _catchup_mtime = mtime
+        rt.catchup_map = mapping
+        rt.catchup_mtime = mtime
     return mapping
 
 
 def reload_m3u_map():
     """把回看地址路径末段映射回 [(mix, 直播地址 netloc), ...]。"""
-    global _m3u_map, _m3u_mtime
     rt = runtime()
     try:
         mtime = max(rt.playlist.stat().st_mtime, rt.catchup_path.stat().st_mtime)
@@ -644,10 +673,11 @@ def reload_m3u_map():
         try:
             mtime = rt.catchup_path.stat().st_mtime
         except OSError:
-            return _m3u_map or {}
+            with _state_lock:
+                return rt.m3u_map or {}
     with _state_lock:
-        if _m3u_map is not None and mtime == _m3u_mtime:
-            return _m3u_map
+        if rt.m3u_map is not None and mtime == rt.m3u_mtime:
+            return rt.m3u_map
     index = reload_channel_index()
     rows = load_json(rt.catchup_path)
     mapping = {}
@@ -664,8 +694,8 @@ def reload_m3u_map():
         mapping.setdefault(tail, []).append(
             (mix, up.urlsplit(row.get('ChannelURL') or '').netloc))
     with _state_lock:
-        _m3u_map = mapping
-        _m3u_mtime = mtime
+        rt.m3u_map = mapping
+        rt.m3u_mtime = mtime
     return mapping
 
 
@@ -742,10 +772,11 @@ def fetch_program_rows(mix, day):
 
 
 def program_rows(mix, day, force=False):
+    rt = runtime()
     key = (mix, day.isoformat())
     now = time.monotonic()
     with _state_lock:
-        record = _programs.get(key)
+        record = rt.programs.get(key)
         if record and not force and record['expires'] > now:
             return record
     rows = fetch_program_rows(mix, day)
@@ -754,7 +785,7 @@ def program_rows(mix, day, force=False):
     ttl = max(900.0, day_end.timestamp() - wall)
     record = {'expires': now + ttl, 'rows': rows, 'cooldown': 0.0}
     with _state_lock:
-        _programs[key] = record
+        rt.programs[key] = record
     log(f'EPG cached mix={mix} day={day.isoformat()} rows={len(rows)}')
     return record
 
@@ -764,6 +795,7 @@ TAIL_SLACK_MS = 90_000
 
 
 def find_program(mix, begin, end):
+    rt = runtime()
     begin_ms = int(begin.timestamp() * 1000)
     end_ms = int(end.timestamp() * 1000)
     day = begin.date()
@@ -771,12 +803,12 @@ def find_program(mix, begin, end):
     found = match_program(record['rows'], begin_ms, end_ms)
     if found is None:
         with _state_lock:
-            current = _programs.get((mix, day.isoformat()))
+            current = rt.programs.get((mix, day.isoformat()))
             cooldown = current['cooldown'] if current else 0.0
         if time.monotonic() >= cooldown:
             record = program_rows(mix, day, force=True)
             with _state_lock:
-                _programs[(mix, day.isoformat())]['cooldown'] = time.monotonic() + PROGRAM_MISS_COOLDOWN
+                rt.programs[(mix, day.isoformat())]['cooldown'] = time.monotonic() + PROGRAM_MISS_COOLDOWN
             found = match_program(record['rows'], begin_ms, end_ms)
     if found is None:
         raise LookupError('no program at requested time')
@@ -860,13 +892,14 @@ def make_vod_key(mix, program_id, start_ms):
 
 
 def get_vod(mix, begin, end):
+    rt = runtime()
     program = find_program(mix, begin, end)
     program_id = str(program.get('ID'))
     start, stop = program_bounds(program)
     key = make_vod_key(mix, program_id, start)
     now = time.monotonic()
     with _state_lock:
-        record = _vods.get(key)
+        record = rt.vods.get(key)
         if record and record[0] > now:
             return key, record, program
 
@@ -894,7 +927,7 @@ def get_vod(mix, begin, end):
     ttl = VOD_TTL_MAX if ended else VOD_TTL_LIVE
     record = (now + ttl, start, stop, entries)
     with _state_lock:
-        _vods[key] = record
+        rt.vods[key] = record
     save_disk_cache()
     log(f'TVOD resolved mix={mix} start={dt.datetime.fromtimestamp(start / 1000):%H:%M} '
         f'segments={len(entries)} ended={int(ended)}')
@@ -929,7 +962,7 @@ def load_disk_cache():
             if not parsed:
                 continue
             with _state_lock:
-                _vods[key] = (now_mono + (expiry_wall - now_wall), int(start), int(stop), parsed)
+                rt.vods[key] = (now_mono + (expiry_wall - now_wall), int(start), int(stop), parsed)
             loaded += 1
         except Exception:
             continue
@@ -937,17 +970,17 @@ def load_disk_cache():
 
 
 def save_disk_cache():
+    rt = runtime()
     now_wall = time.time()
     now_mono = time.monotonic()
     with _state_lock:
-        items = [(key, value) for key, value in _vods.items() if value[0] > now_mono]
+        items = [(key, value) for key, value in rt.vods.items() if value[0] > now_mono]
     items.sort(key=lambda item: item[1][0], reverse=True)
     items = items[:VOD_CACHE_KEEP]
     payload = {}
     for key, (expiry, start, stop, entries) in items:
         payload[key] = [now_wall + (expiry - now_mono), start, stop,
                         [[duration, url] for duration, url in entries]]
-    rt = runtime()
     with _cache_write_lock:
         try:
             atomic_json(rt.cache_path, payload, 0o600)
@@ -959,24 +992,25 @@ def save_disk_cache():
 # 后台维护
 
 def prune():
+    rt = runtime()
     now = time.monotonic()
     removed = 0
     with _state_lock:
-        for key, record in list(_programs.items()):
+        for key, record in list(rt.programs.items()):
             if record['expires'] < now - 3600:
-                _programs.pop(key, None)
+                rt.programs.pop(key, None)
                 removed += 1
-        for key, record in list(_vods.items()):
+        for key, record in list(rt.vods.items()):
             if record[0] < now:
-                _vods.pop(key, None)
+                rt.vods.pop(key, None)
                 removed += 1
-        if len(_programs) > 400:
-            for key in list(_programs)[:-400]:
-                _programs.pop(key, None)
+        if len(rt.programs) > 400:
+            for key in list(rt.programs)[:-400]:
+                rt.programs.pop(key, None)
                 removed += 1
-        if len(_vods) > 200:
-            for key in list(_vods)[:-200]:
-                _vods.pop(key, None)
+        if len(rt.vods) > 200:
+            for key in list(rt.vods)[:-200]:
+                rt.vods.pop(key, None)
                 removed += 1
     if removed:
         save_disk_cache()
@@ -1039,15 +1073,18 @@ def valid_host_header(value):
     return port is None or 0 < port < 65536
 
 
-def request_base(handler, default_base=None):
-    """Host 头合法时沿用请求地址，否则回落到 --public-base 或 127.0.0.1。"""
+def request_base(handler, default_base=None, public_base=None):
+    """显式配置 public_base 时优先使用；否则 Host 头合法时沿用请求地址，最后回落默认本地地址。"""
+    rt = _runtime
+    explicit = public_base if public_base is not None else (rt.public_base if rt is not None else '')
+    if explicit:
+        return explicit.rstrip('/')
     headers = getattr(handler, 'headers', None)
     value = headers.get('Host') if headers is not None else ''
     if valid_host_header(value):
         return 'http://' + value.strip()
     if default_base:
         return default_base.rstrip('/')
-    rt = _runtime
     return rt.default_base if rt is not None else f'http://127.0.0.1:{DEFAULT_PORT}'
 
 
@@ -1170,9 +1207,9 @@ class Handler(BaseHTTPRequestHandler):
         rt = runtime()
         now = time.monotonic()
         with _state_lock:
-            session = _session
-            programs = len(_programs)
-            vods = len(_vods)
+            session = rt.session
+            programs = len(rt.programs)
+            vods = len(rt.vods)
         return self.send_json(200, {
             'status': 'ok',
             'session': bool(session),
@@ -1183,7 +1220,7 @@ class Handler(BaseHTTPRequestHandler):
             'allowlist_networks': len(rt.media_nets),
             'interface': rt.interface,
             'config': rt.name,
-            'uptime_s': int(now - _started),
+            'uptime_s': int(now - rt.started),
         })
 
     def playlist(self):
@@ -1192,7 +1229,9 @@ class Handler(BaseHTTPRequestHandler):
             text = rt.playlist.read_text(encoding='utf-8-sig')
         except OSError:
             return self.send_text(404, 'playlist unavailable')
-        lines = rewrite_playlist_lines(text.splitlines(), request_base(self, rt.default_base))
+        lines = rewrite_playlist_lines(
+            text.splitlines(),
+            request_base(self, rt.default_base, public_base=rt.public_base))
         return self._send(200, ('\n'.join(lines) + '\n').encode('utf-8'),
                           'application/x-mpegURL')
 
@@ -1275,8 +1314,9 @@ class Handler(BaseHTTPRequestHandler):
                           'application/x-mpegURL')
 
     def segment(self, key, index):
+        rt = runtime()
         with _state_lock:
-            record = _vods.get(key)
+            record = rt.vods.get(key)
             if record is None or record[0] < time.monotonic() or index >= len(record[3]):
                 return self.send_text(404, 'program expired')
             url = record[3][index][1]
@@ -1296,11 +1336,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if response.status not in (200, 206):
                 return self.send_text(502, 'segment upstream error')
+            length = response.getheader('Content-Length')
+            if length is not None:
+                try:
+                    if int(length) > MAX_SEGMENT:
+                        return self.send_text(502, 'segment too large')
+                except ValueError:
+                    pass
             self._headers_sent = True
             self.send_response(response.status)
             self.send_header('Content-Type', 'video/mp2t')
             self.send_header('Cache-Control', 'no-store')
-            length = response.getheader('Content-Length')
             if length:
                 self.send_header('Content-Length', length)
             content_range = response.getheader('Content-Range')
@@ -1310,11 +1356,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command == 'HEAD':
                 return
+            transferred = 0
             while True:
                 chunk = response.read(262144)
                 if not chunk:
                     break
+                if transferred + len(chunk) > MAX_SEGMENT:
+                    log(f'segment exceeded limit key={key} index={index}')
+                    self.close_connection = True
+                    return
                 self.wfile.write(chunk)
+                transferred += len(chunk)
         finally:
             conn.close()
 
@@ -1331,8 +1383,8 @@ class Server(ThreadingHTTPServer):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description='Serve operator catchup as per-program HLS from an iptv.py config')
-    parser.add_argument('--host', default=DEFAULT_HOST)
-    parser.add_argument('--port', type=int, default=DEFAULT_PORT)
+    parser.add_argument('--host', default=None)
+    parser.add_argument('--port', type=int, default=None)
     parser.add_argument('--playlist', default=None,
                         help='source M3U; default is <config dir>/playlist.m3u')
     parser.add_argument('--public-base', default=None,

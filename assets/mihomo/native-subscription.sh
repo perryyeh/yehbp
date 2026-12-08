@@ -140,9 +140,15 @@ native_mihomo_add_or_replace() {
   native_mihomo_valid_url "$url" || { echo "❌ URL 无效，仅接受 http(s) URL。"; return 1; }
 
   tmp="$(mktemp "$NATIVE_MIHOMO_DIR/.subscription-conf.XXXXXX")" || return 1
-  umask 077
-  printf 'URL=%s\n' "$url" >"$tmp"
-  chmod 0600 "$tmp" && mv "$tmp" "$conf"
+  if ! (
+    umask 077
+    printf 'URL=%s\n' "$url" >"$tmp" &&
+    chmod 0600 "$tmp"
+  ); then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
   echo "✅ 已保存订阅配置：$conf"
   echo "ℹ️ 可选择菜单 2 立即下载、校验并应用配置。"
 }

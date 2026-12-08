@@ -9,7 +9,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / 'install.sh').read_text()
+INSTALLERS_PATH = ROOT / 'assets/docker-apps/installers.sh'
+MACVLAN_PATH = ROOT / 'assets/macvlan/manage.sh'
+SOURCE = "\n".join(p.read_text() for p in (ROOT / 'install.sh', MACVLAN_PATH, INSTALLERS_PATH))
 BASHES = list(dict.fromkeys(p for p in ['/bin/bash', shutil.which('bash'), '/opt/homebrew/bin/bash'] if p and Path(p).exists()))
 
 
@@ -59,7 +61,7 @@ calculate_ip_mac "$arg" && exit 12
                      'install_mihomo', 'install_ddnsgo', 'install_lucky']:
             for fail_at in ([1, 2] if name == 'install_adguardhome' else [1]):
                 with self.subTest(name=name, fail_at=fail_at):
-                    code = function(name) + '''
+                    code = f'source "{INSTALLERS_PATH}"\n' + '''
 select_macvlan_or_exit() { SELECTED_MACVLAN=chosen; }
 prompt_ipv4_last_octet() { echo 10; }
 select_mihomo_upstream() { MIHOMO_ENDPOINT4=192.0.2.2:53; }
@@ -342,11 +344,9 @@ class TextTests(unittest.TestCase):
                 self.file.write_text(COMPOSE)
                 for template in ['compose.host.yaml', 'config.host.yaml']:
                     Path(self.temp.name, template).write_text(COMPOSE)
-                body = function(name)
-                end = body.index('\n    fi', body.index('        rename_compose_app_fields'))
-                prefix = body[:end] + '\n    fi\n    echo UNEXPECTED_CONTINUE\n}\n'
-                code = prefix + r'''
+                code = f'source "{INSTALLERS_PATH}"\n' + r'''
 select_macvlan_or_exit() { SELECTED_MACVLAN=chosen; }
+macvlan_ipv6_enabled() { return 1; }
 prompt_ipv4_last_octet() { echo 10; }
 calculate_ip_mac() { calculated_ip=192.0.2.10; return 0; }
 select_mihomo_upstream() { MIHOMO_ENDPOINT4=192.0.2.2:53; }
@@ -354,6 +354,8 @@ select_dockerapps_dir() { SELECTED_DOCKERAPPS_DIR="$BOX"; }
 validate_compose_app_name() { return 0; }
 repo_stage_update() { WORK_DIR="$BOX"; TARGET_DIR="$BOX/old"; }
 install_mihomo_external_ui() { return 0; }
+write_env_file() { echo UNEXPECTED_CONTINUE; return 99; }
+compose_deploy_with_repo_switch() { echo UNEXPECTED_CONTINUE; return 99; }
 docker() { return 1; }
 rename_compose_app_fields() { printf 'ARGS=%s|%s|%s|%s|%s\n' "$@"; return 1; }
 ''' + name

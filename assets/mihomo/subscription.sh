@@ -117,6 +117,78 @@ mihomo_subscription_install_scheduler() {
 }
 
 # Templates are owned by the Mihomo template repository, like the updater.
+mihomo_subscription_validate_replace_template() {
+  local file="$1"
+  [ -s "$file" ] || return 1
+
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$file" <<'PY'
+from pathlib import Path
+import re, sys
+
+path = Path(sys.argv[1])
+try:
+    raw = path.read_bytes()
+    if b'\x00' in raw:
+        raise SystemExit('订阅覆盖模板包含非法空字节。')
+    text = raw.decode('utf-8')
+except (OSError, UnicodeDecodeError) as exc:
+    raise SystemExit(f'订阅覆盖模板无法按 UTF-8 读取：{exc}')
+
+try:
+    import yaml  # type: ignore
+except ModuleNotFoundError:
+    yaml = None
+
+if yaml is not None:
+    try:
+        value = yaml.safe_load(text)
+    except Exception as exc:
+        raise SystemExit(f'订阅覆盖模板 YAML 解析失败：{exc}')
+    if not isinstance(value, dict) or not value:
+        raise SystemExit('订阅覆盖模板根节点必须是非空 YAML mapping。')
+    raise SystemExit(0)
+
+# 未预装 PyYAML（python3-yaml）时使用无第三方依赖的结构校验，避免误判有效模板。
+stripped = text.lstrip()
+if stripped.lower().startswith(('<!doctype', '<html', '<head', '<body')):
+    raise SystemExit('订阅覆盖模板内容为 HTML 错误页。')
+
+top_key_re = re.compile(
+    r'^(?:[A-Za-z_][A-Za-z0-9_.-]*|"(?:[^"\\]|\\.)+"|\'(?:[^\']|\'\')+\')[ \t]*:(?:[ \t]+.*|[ \t]*)$'
+)
+keys = 0
+for lineno, line in enumerate(text.splitlines(), 1):
+    if not line.strip() or line.lstrip().startswith('#'):
+        continue
+    if line.startswith('\t'):
+        raise SystemExit(f'第 {lineno} 行使用 Tab 缩进，不是合法 YAML。')
+    if line in ('---', '...'):
+        continue
+    if line[0] == ' ':
+        continue
+    if top_key_re.match(line):
+        keys += 1
+        continue
+    raise SystemExit(f'第 {lineno} 行不是合法的顶层 YAML mapping 键。')
+
+if keys == 0:
+    raise SystemExit('订阅覆盖模板不包含有效的顶层 YAML mapping 键。')
+PY
+    return $?
+  fi
+
+  awk '
+    /^[[:space:]]*$/ || /^[[:space:]]*#/ || $0 == "---" || $0 == "..." { next }
+    /^\t/ { exit 1 }
+    /^[[:space:]]*</ { exit 1 }
+    /^ / { next }
+    /^[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]*:/ { keys++; next }
+    { exit 1 }
+    END { if (keys < 1) exit 1 }
+  ' "$file"
+}
+
 # Refresh the selected one on every template-based operation so YehBP never
 # carries a second, potentially stale copy.
 mihomo_subscription_install_replace_template() {
@@ -142,14 +214,7 @@ mihomo_subscription_install_replace_template() {
     echo "❌ 无法下载 $MIHOMO_SUBSCRIPTION_MODE 订阅覆盖模板；请重试。"
     return 1
   fi
-  if ! python3 - "$tmp" <<'PY'
-from pathlib import Path
-import sys, yaml
-value = yaml.safe_load(Path(sys.argv[1]).read_text(encoding='utf-8'))
-if not isinstance(value, dict):
-    raise SystemExit('订阅覆盖模板根节点必须是 YAML mapping。')
-PY
-  then
+  if ! mihomo_subscription_validate_replace_template "$tmp"; then
     rm -f "$tmp"
     echo "❌ 下载的订阅覆盖模板无效。"
     return 1
@@ -374,10 +439,12 @@ mihomo_subscription_add_or_replace() {
   fi
   mihomo_subscription_install_script || return 1
   [ "$apply_template" -eq 0 ] || mihomo_subscription_install_replace_template || return 1
-  umask 077
-  printf 'URL=%s\nINTERVAL_HOURS=%s\nAPPLY_TEMPLATE=%s\nTEMPLATE_MODE=%s\n' \
-    "$url" "$hours" "$apply_template" "$MIHOMO_SUBSCRIPTION_MODE" >"$conf"
-  chmod 0600 "$conf"
+  (
+    umask 077
+    printf 'URL=%s\nINTERVAL_HOURS=%s\nAPPLY_TEMPLATE=%s\nTEMPLATE_MODE=%s\n' \
+      "$url" "$hours" "$apply_template" "$MIHOMO_SUBSCRIPTION_MODE" >"$conf" &&
+    chmod 0600 "$conf"
+  ) || return 1
 
   if [ "$apply_template" -eq 1 ]; then
     echo "🔎 正在由 Mihomo 容器下载、按模板修补并验证订阅…"
