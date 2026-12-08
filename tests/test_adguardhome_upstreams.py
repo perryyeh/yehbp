@@ -6,10 +6,10 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-INSTALLERS = REPO / "assets/docker-apps/installers.sh"
-HELPER = f'source "{INSTALLERS}"\n'
+INSTALL = REPO / "install.sh"
+HELPER = f'source "{INSTALL}"\n'
 FLOW = (
-    f'source "{INSTALLERS}"\n'
+    f'source "{INSTALL}"\n'
     'run_adguardhome_selection() {\n'
     '    local dns_mode="" mosdns="" mosdns6=""\n'
     '    local -a adguard_upstreams=()\n'
@@ -100,7 +100,7 @@ select_macvlan_or_exit() { return 0; }
 prompt_ipv4_last_octet() { printf 'MOSDNS_PROMPT\\n' >&2; printf '119\\n'; }
 calculate_ip_mac() { calculated_ip=192.0.2.119; calculated_ip6=fd00::119; }
 '''
-        return subprocess.run(["bash", "-c", mocks + FLOW + '\nrun_adguardhome_selection'],
+        return subprocess.run(["bash", "-c", FLOW + mocks + '\nrun_adguardhome_selection'],
                               input=answers, text=True, capture_output=True, timeout=10)
 
     def test_default_and_explicit_one_use_old_flow(self):

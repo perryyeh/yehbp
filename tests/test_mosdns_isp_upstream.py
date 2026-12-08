@@ -311,7 +311,7 @@ plugins:
       entry: sequence_main
       listen: ":53"
 '''
-INSTALLERS = REPO / 'assets/docker-apps/installers.sh'
+INSTALLERS = REPO / 'install.sh'
 
 
 class IspUpstreamTests(unittest.TestCase):

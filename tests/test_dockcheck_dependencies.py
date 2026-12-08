@@ -6,7 +6,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = (REPO / "install.sh").read_text()
-DOCKCHECK_SOURCE = (REPO / "assets/docker-auto-update/manage.sh").read_text()
 
 
 def function(name, text=SOURCE):
@@ -99,11 +98,10 @@ command() {
         self.assertIn("未找到 apk 或 opkg", result.stdout)
 
     def test_dependency_helper_called_only_by_install(self):
-        combined = SOURCE + "\n" + DOCKCHECK_SOURCE
         calls = list(re.finditer(r"^\s+install_openwrt_dockcheck_dependencies \|\| return 1$",
-                                 combined, re.MULTILINE))
+                                 SOURCE, re.MULTILINE))
         self.assertEqual(len(calls), 1)
-        self.assertIn(calls[0].group(0), function("install_dockcheck_auto_update", DOCKCHECK_SOURCE))
+        self.assertIn(calls[0].group(0), function("install_dockcheck_auto_update", SOURCE))
 
 
 if __name__ == "__main__":

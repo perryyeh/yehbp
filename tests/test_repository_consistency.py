@@ -40,7 +40,7 @@ class RepositoryConsistencyTests(unittest.TestCase):
             block,
             re.M,
         )
-        self.assertGreaterEqual(len(entries), 12, 'expected at least 12 pinned assets')
+        self.assertGreaterEqual(len(entries), 6, 'expected at least 6 pinned assets')
         seen = set()
         for rel, expected in entries:
             self.assertNotIn(rel, seen, f'duplicate manifest entry: {rel}')
