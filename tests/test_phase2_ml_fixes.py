@@ -181,6 +181,15 @@ class M5ToM12AndLowFixesTests(unittest.TestCase):
         self.assertIn('grep_rc=0', cron_fn)
         self.assertIn('[ "$grep_rc" -gt 1 ]', cron_fn)
 
+    def test_dockcheck_sync_replaces_script_atomically(self):
+        src = (REPO / "install.sh").read_text(encoding="utf-8")
+        fn = src.split("sync_dockcheck_auto_update_components()", 1)[1].split(
+            "\nshow_dockcheck_auto_update_status()", 1)[0]
+        self.assertNotIn('cp -f "$tmp_dir/dockcheck.sh"', fn)
+        self.assertIn('mktemp "$base_dir/.dockcheck.sh.', fn)
+        self.assertIn('chmod 0755 "$dockcheck_stage"', fn)
+        self.assertIn('mv -f -- "$dockcheck_stage" "$base_dir/dockcheck.sh"', fn)
+
     def test_m8_proxy_blocks_wget_fallback_without_curl(self):
         install_src = (REPO / "install.sh").read_text(encoding="utf-8")
         self.assertIn("require_curl_for_configured_proxy()", install_src)

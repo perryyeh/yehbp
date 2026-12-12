@@ -204,9 +204,11 @@ native_mihomo_add_or_replace() {
 
   (
     tmp=""
+    # Bash EXIT traps cannot see this function-local path after exit or a signal.
+    held_lock="$lock"
     cleanup_save_lock() {
       [ -n "$tmp" ] && rm -f -- "$tmp"
-      rmdir "$lock" 2>/dev/null || true
+      rmdir "$held_lock" 2>/dev/null || true
     }
     trap 'cleanup_save_lock' EXIT
     trap 'exit 130' INT
@@ -247,10 +249,12 @@ native_mihomo_manual_update() {
     candidate=""
     rollback=""
     mode=""
+    # Bash EXIT traps cannot see this function-local path after exit or a signal.
+    held_lock="$lock"
     cleanup_update_lock() {
       [ -n "$candidate" ] && rm -f -- "$candidate"
       [ -n "$rollback" ] && rm -f -- "$rollback"
-      rmdir "$lock" 2>/dev/null || true
+      rmdir "$held_lock" 2>/dev/null || true
     }
     trap 'cleanup_update_lock' EXIT
     trap 'exit 130' INT
@@ -325,8 +329,10 @@ native_mihomo_delete_subscription() {
     return 1
   fi
   (
+    # Bash EXIT traps cannot see this function-local path after exit or a signal.
+    held_lock="$lock"
     cleanup_delete_lock() {
-      rmdir "$lock" 2>/dev/null || true
+      rmdir "$held_lock" 2>/dev/null || true
     }
     trap 'cleanup_delete_lock' EXIT
     trap 'exit 130' INT
