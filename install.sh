@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.08.03"
+APP_VERSION="2026.12.13.01"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -125,13 +125,12 @@ yehbp_prefetch_image() {
     staging="$(mktemp -d "${2:-$(pwd)}/.yehbp-image.XXXXXX")" || return 1
     (
         trap 'rm -rf -- "$staging"' EXIT
-        yehbp_curl --connect-timeout 10 --max-time 60 -fsSL \
-            "${RAW_ASSET_BASE}/assets/docker-image-proxy/pull.py" -o "$staging/pull.py" || return 1
-        if declare -F yehbp_verify_asset_sha256 >/dev/null 2>&1; then
-            yehbp_verify_asset_sha256 "assets/docker-image-proxy/pull.py" "$staging/pull.py" || return 1
+        local pull_py=""
+        if ! yehbp_checked_asset_path "assets/docker-image-proxy/pull.py" "$staging/pull.py" pull_py; then
+            return 1
         fi
         echo "⬇️ 经 SOCKS5 下载镜像：$image ($platform)"
-        python3 "$staging/pull.py" "$proxy" "$image" "$staging/image.tar" "$platform" || return 1
+        python3 "$pull_py" "$proxy" "$image" "$staging/image.tar" "$platform" || return 1
         docker image load -i "$staging/image.tar" || return 1
         docker image inspect "$image" >/dev/null 2>&1 || {
             echo "❌ 镜像导入后无法验证：$image"
@@ -287,8 +286,10 @@ yehbp_expected_asset_sha256() {
         assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
         assets/iptv/rtp2httpd.sh) printf '%s\n' "ec2baa0d00be6099b79f8da30c0e8400af4c33bd53f5cad65f3530186e96b4f6" ;;
         assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
-        assets/mihomo/native-subscription.sh) printf '%s\n' "01a9b0cbf8977148dfac68ffb02f416e19e511fc3c30436f0224582ab46701b2" ;;
+        assets/mihomo/native-subscription.sh) printf '%s\n' "b57478815baf2901be2b50f60c2ac9f020b87d901a0d43364a206b3f98039cd7" ;;
         assets/docker-image-proxy/pull.py) printf '%s\n' "25379117c1b90de3a3321167c0fcfc03ab44984aa2e55e9efd9d4f6037d95d63" ;;
+        assets/openwrt/macvlan-bridge.init) printf '%s\n' "370d0892ddf7dd137c24d748e78c18c71d2b858db96d3368324037cca284d12e" ;;
+        assets/openwrt/99-macvlan-bridge) printf '%s\n' "bc99d00469f4d0572d710b540ebfe2a9f26f30196907179b528b35cef0a2beb3" ;;
         *) return 1 ;;
     esac
 }
@@ -301,11 +302,61 @@ yehbp_verify_asset_sha256() {
     fi
     expected="$(yehbp_expected_asset_sha256 "$rel")" || return 0
     actual="$(yehbp_sha256_file "$file")" || {
-        echo "❌ 缺少 sha256sum / shasum，无法校验远程脚本完整性：$rel" >&2
+        echo "❌ 缺少 sha256sum / shasum，无法校验远程脚本完整性：${rel}" >&2
         return 1
     }
     if [ "$actual" != "$expected" ]; then
-        echo "❌ 远程脚本 SHA-256 校验失败：$rel（期望 $expected，实际 $actual）" >&2
+        echo "❌ 远程脚本 SHA-256 校验失败：${rel}（期望 ${expected}，实际 ${actual}）" >&2
+        return 1
+    fi
+}
+
+# 取得可 source 或执行的资产路径，写入调用方变量 $3。
+# 本地仓库优先；否则下载到 $2，并按清单做 SHA-256 校验。
+# 不要删除返回的本地路径。$3 不能与本函数的局部变量同名。
+# 返回 1 表示下载失败，返回 2 表示校验失败（目标文件已删除）。
+yehbp_checked_asset_path() {
+    local rel="$1"
+    local dest="$2"
+    local outvar="$3"
+    local _yehbp_asset_resolved=""
+    if _yehbp_asset_resolved="$(yehbp_local_asset_path "$rel")"; then
+        printf -v "$outvar" '%s' "$_yehbp_asset_resolved"
+        return 0
+    fi
+    [ -n "$dest" ] || return 1
+    if ! download_yehbp_asset "$rel" "$dest"; then
+        return 1
+    fi
+    if declare -F yehbp_verify_asset_sha256 >/dev/null 2>&1; then
+        if ! yehbp_verify_asset_sha256 "$rel" "$dest"; then
+            rm -f -- "$dest"
+            return 2
+        fi
+    fi
+    printf -v "$outvar" '%s' "$dest"
+}
+
+# 安装已校验资产：写到目标目录的临时文件，chmod 后原子 mv。
+yehbp_install_checked_asset() {
+    local rel="$1"
+    local dest="$2"
+    local mode="${3:-0755}"
+    local asset_path=""
+    local stage=""
+    stage="$(mktemp "$(dirname -- "$dest")/.$(basename -- "$dest").XXXXXX")" || return 1
+    if ! yehbp_checked_asset_path "$rel" "$stage" asset_path; then
+        rm -f -- "$stage"
+        return 1
+    fi
+    if [ "$asset_path" != "$stage" ]; then
+        if ! cp -f -- "$asset_path" "$stage"; then
+            rm -f -- "$stage"
+            return 1
+        fi
+    fi
+    if ! chmod "$mode" "$stage" || ! mv -f -- "$stage" "$dest"; then
+        rm -f -- "$stage"
         return 1
     fi
 }
@@ -313,37 +364,36 @@ yehbp_verify_asset_sha256() {
 # 优先加载本地仓库对应 assets 文件（开发/测试无网络依赖）；
 # 独立安装为 /usr/local/bin/yehbp 时自动通过 RAW_ASSET_BASE 下载并做完整性和语法校验。
 yehbp_load_asset() {
-    local rel="$1" label="${2:-$1}" local_path asset rc
-    if local_path="$(yehbp_local_asset_path "$rel")"; then
-        if ! bash -n "$local_path"; then
-            echo "❌ ${label} 语法检查失败：$local_path"
+    local rel="$1" label="${2:-$1}" asset_path="" asset="" rc=0 status=0
+    asset="$(mktemp "${TMPDIR:-/tmp}/yehbp-asset.XXXXXX")" || return 1
+    yehbp_checked_asset_path "$rel" "$asset" asset_path
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        rm -f -- "$asset"
+        if [ "$status" -eq 1 ]; then
+            echo "❌ ${label} 下载失败。"
+        fi
+        return 1
+    fi
+    if [ "$asset_path" != "$asset" ]; then
+        rm -f -- "$asset"
+        if ! bash -n "$asset_path"; then
+            echo "❌ ${label} 语法检查失败：$asset_path"
             return 1
         fi
         # shellcheck disable=SC1090
-        . "$local_path"
+        . "$asset_path"
         return $?
-    fi
-    asset="$(mktemp "${TMPDIR:-/tmp}/yehbp-asset.XXXXXX")" || return 1
-    if ! download_yehbp_asset "$rel" "$asset"; then
-        echo "❌ ${label} 下载失败。"
-        rm -f "$asset"
-        return 1
-    fi
-    if declare -F yehbp_verify_asset_sha256 >/dev/null 2>&1; then
-        if ! yehbp_verify_asset_sha256 "$rel" "$asset"; then
-            rm -f "$asset"
-            return 1
-        fi
     fi
     if ! bash -n "$asset"; then
         echo "❌ ${label} 语法检查失败。"
-        rm -f "$asset"
+        rm -f -- "$asset"
         return 1
     fi
     # shellcheck disable=SC1090
     . "$asset"
     rc=$?
-    rm -f "$asset"
+    rm -f -- "$asset"
     return "$rc"
 }
 
@@ -3017,10 +3067,9 @@ install_openwrt_macvlan_persistence() {
     local init_script="/etc/init.d/macvlan-bridge"
     local hotplug_script="/etc/hotplug.d/iface/99-macvlan-bridge"
 
-    mkdir -p /etc/init.d /etc/hotplug.d/iface
-    download_yehbp_asset "assets/openwrt/macvlan-bridge.init" "$init_script" || return 1
-    download_yehbp_asset "assets/openwrt/99-macvlan-bridge" "$hotplug_script" || return 1
-    chmod 0755 "$init_script" "$hotplug_script"
+    mkdir -p /etc/init.d /etc/hotplug.d/iface || return 1
+    yehbp_install_checked_asset "assets/openwrt/macvlan-bridge.init" "$init_script" 0755 || return 1
+    yehbp_install_checked_asset "assets/openwrt/99-macvlan-bridge" "$hotplug_script" 0755 || return 1
     "$init_script" enable
 }
 
@@ -4208,21 +4257,14 @@ mosdns_menu() {
 
 mosdns_prompt_isp_upstream() {
     local work_dir="$1"
-    local isp_input isp_asset ip isp_valid
+    local isp_input ip isp_valid
     local -a isp_upstreams=()
 
     # 运营商 DNS 可选；默认保持原阿里/腾讯行为。
     enable_isp=""
     read -r -p "是否添加运营商 DNS 作为国内优先上游？[y/N]: " enable_isp || return 1
     if [[ "$enable_isp" =~ ^[Yy]$ ]]; then
-        isp_asset="$(mktemp "$work_dir/.isp-upstream.XXXXXX")" || return 1
-        if ! download_yehbp_asset "assets/mosdns/isp-upstream.sh" "$isp_asset" || ! bash -n "$isp_asset"; then
-            rm -f "$isp_asset"
-            return 1
-        fi
-        # shellcheck disable=SC1090
-        source "$isp_asset"
-        rm -f "$isp_asset"
+        yehbp_load_asset "assets/mosdns/isp-upstream.sh" "运营商 DNS 上游脚本" || return 1
         echo "请输入实际运营商 IPv4 DNS，多个地址用空格分隔。"
         echo "请勿输入会转发回 AdGuard Home / mosdns 的路由器地址，以免形成循环。"
         while true; do
@@ -5542,7 +5584,7 @@ find_dockcheck_auto_update_base() {
 }
 
 sync_dockcheck_auto_update_components() {
-    local base_dir tmp_dir dockcheck_source dockcheck_update local_version remote_version rc
+    local base_dir tmp_dir dockcheck_source dockcheck_update local_version remote_version rc dockcheck_stage
 
     if [ "${EUID:-$(id -u)}" -ne 0 ]; then
         echo "❌ 需要 root 权限，请使用 sudo 运行。"
@@ -5609,7 +5651,13 @@ sync_dockcheck_auto_update_components() {
     python3 -m py_compile "$tmp_dir/check-compose-macs.py" || return 1
 
     if [ "$dockcheck_update" = true ]; then
-        cp -f "$tmp_dir/dockcheck.sh" "$base_dir/dockcheck.sh" && chmod 0755 "$base_dir/dockcheck.sh" || return 1
+        dockcheck_stage="$(mktemp "$base_dir/.dockcheck.sh.XXXXXX")" || return 1
+        if ! cp -f -- "$tmp_dir/dockcheck.sh" "$dockcheck_stage" \
+            || ! chmod 0755 "$dockcheck_stage" \
+            || ! mv -f -- "$dockcheck_stage" "$base_dir/dockcheck.sh"; then
+            rm -f -- "$dockcheck_stage"
+            return 1
+        fi
     fi
     cp -f "$tmp_dir/docker-auto-update.sh" "$base_dir/docker-auto-update.sh" && chmod 0755 "$base_dir/docker-auto-update.sh" || return 1
     cp -f "$tmp_dir/check-compose-macs.py" "$base_dir/check-compose-macs.py" && chmod 0755 "$base_dir/check-compose-macs.py" || return 1

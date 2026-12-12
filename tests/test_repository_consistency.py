@@ -54,6 +54,50 @@ class RepositoryConsistencyTests(unittest.TestCase):
                 f'SHA-256 mismatch for {rel}: manifest={expected} actual={actual}',
             )
 
+    def test_sourced_or_executed_assets_are_pinned(self):
+        install = (REPO / 'install.sh').read_text()
+        block = install.split('yehbp_expected_asset_sha256()', 1)[1].split('}', 1)[0]
+        pinned = {
+            rel
+            for rel, _digest in re.findall(
+                r'^\s*(assets/[^\s\)]+)\)\s+printf\s+\'%s\\n\'\s+"([0-9a-fA-F]{64})"\s*;;',
+                block,
+                re.M,
+            )
+        }
+        texts = [install]
+        texts.extend(path.read_text() for path in (REPO / 'assets').rglob('*.sh'))
+        referenced = set()
+        raw = set()
+        for text in texts:
+            referenced.update(re.findall(
+                r'yehbp_(?:load_asset|checked_asset_path|install_checked_asset)\s+"(assets/[^"]+)"',
+                text,
+            ))
+            raw.update(re.findall(r'download_yehbp_asset\s+"(assets/[^"]+)"', text))
+        self.assertTrue(referenced, 'no checked asset references found')
+        self.assertEqual(
+            referenced - pinned,
+            set(),
+            'sourced or executed assets missing from the SHA-256 manifest',
+        )
+        # These are copied into an install directory and syntax-checked there.
+        # yehbp does not source or execute them while it is downloading them.
+        allowed_raw = {
+            'assets/docker-auto-update/docker-auto-update.sh',
+            'assets/docker-auto-update/check-compose-macs.py',
+            'assets/docker-auto-update/auto-update.conf.tpl',
+            'assets/docker-auto-update/docker-auto-update.service.tpl',
+            'assets/docker-auto-update/docker-auto-update.timer.tpl',
+            'assets/iptv/rtp2httpd.conf.tpl',
+            'assets/iptv/rtp2httpd.service.tpl',
+        }
+        self.assertEqual(
+            raw - allowed_raw,
+            set(),
+            'download_yehbp_asset bypasses the checked-asset helper',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

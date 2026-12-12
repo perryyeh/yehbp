@@ -48,7 +48,10 @@ class ModuleLoaderTests(unittest.TestCase):
                 'yehbp_sha256_file',
                 'yehbp_expected_asset_sha256',
                 'yehbp_verify_asset_sha256',
+                'yehbp_checked_asset_path',
+                'yehbp_install_checked_asset',
                 'yehbp_load_asset',
+                'yehbp_prefetch_image',
             )
         )
 
@@ -131,7 +134,77 @@ yehbp_load_asset "assets/mosdns/schedule.sh" "mosdns 规则计划脚本"
             r_bad = run_bash(tampered_code)
             self.assertNotEqual(r_bad.returncode, 0)
             self.assertIn('SHA-256 校验失败', r_bad.stdout + r_bad.stderr)
+            self.assertNotIn('下载失败', r_bad.stdout + r_bad.stderr)
             self.assertEqual(list(tmp.glob('yehbp-asset.*')), [])
+
+    def test_checked_asset_prefers_local_repo_and_rejects_bad_remote(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as box:
+            root = Path(box)
+            dest = root / 'pull.py'
+            code = self.loader_helpers() + f'''
+YEHBP_SCRIPT_DIR="{REPO}"
+download_yehbp_asset() {{ echo UNEXPECTED_NETWORK; return 99; }}
+yehbp_checked_asset_path "assets/docker-image-proxy/pull.py" "{dest}" asset_path || exit 1
+printf 'LOCAL:%s\\n' "$asset_path"
+'''
+            r = run_bash(code)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f'LOCAL:{REPO}/assets/docker-image-proxy/pull.py', r.stdout)
+            self.assertNotIn('UNEXPECTED', r.stdout + r.stderr)
+            self.assertFalse(dest.exists())
+
+            remote_dest = root / 'remote-pull.py'
+            bad = self.loader_helpers() + f'''
+YEHBP_SCRIPT_DIR="{root}/missing"
+YEHBP_ASSET_DIR=""
+YEHBP_ASSET_REF="main"
+download_yehbp_asset() {{ printf 'tampered\\n' > "$2"; }}
+yehbp_checked_asset_path "assets/docker-image-proxy/pull.py" "{remote_dest}" asset_path
+'''
+            r_bad = run_bash(bad)
+            self.assertEqual(r_bad.returncode, 2, r_bad.stdout + r_bad.stderr)
+            self.assertIn('SHA-256 校验失败', r_bad.stdout + r_bad.stderr)
+            self.assertFalse(remote_dest.exists())
+
+    def test_install_checked_asset_copies_local_file_atomically(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as box:
+            root = Path(box)
+            dest_dir = root / 'dest'
+            dest_dir.mkdir()
+            dest = dest_dir / 'macvlan-bridge.init'
+            code = self.loader_helpers() + f'''
+YEHBP_SCRIPT_DIR="{REPO}"
+download_yehbp_asset() {{ echo UNEXPECTED_NETWORK; return 99; }}
+yehbp_install_checked_asset "assets/openwrt/macvlan-bridge.init" "{dest}" 0755 || exit 1
+'''
+            r = run_bash(code)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn('UNEXPECTED', r.stdout + r.stderr)
+            self.assertEqual(dest.read_bytes(), (REPO / 'assets/openwrt/macvlan-bridge.init').read_bytes())
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(list(dest_dir.glob('.macvlan-bridge.init.*')), [])
+
+    def test_prefetch_image_runs_local_pull_py_without_network(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as box:
+            code = self.loader_helpers() + f'''
+YEHBP_SCRIPT_DIR="{REPO}"
+download_yehbp_asset() {{ echo UNEXPECTED_NETWORK; return 99; }}
+yehbp_curl() {{ echo UNEXPECTED_CURL; return 99; }}
+configured_socks5_proxy() {{ printf '%s\\n' 'socks5h://127.0.0.1:1080'; }}
+docker() {{
+    case "$1" in
+        info) printf '%s\\n' 'linux/amd64' ;;
+        image) return 0 ;;
+    esac
+}}
+python3() {{ printf 'PY:%s\\n' "$1"; return 0; }}
+yehbp_prefetch_image 'example/app:1' "{box}" || exit 1
+'''
+            r = run_bash(code)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f'PY:{REPO}/assets/docker-image-proxy/pull.py', r.stdout)
+            self.assertNotIn('UNEXPECTED', r.stdout + r.stderr)
+            self.assertEqual(list(Path(box).glob('.yehbp-image.*')), [])
 
 
 class SkeletonH10AndPwdTests(unittest.TestCase):

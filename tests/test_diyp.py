@@ -479,7 +479,7 @@ class ConfigSourceTests(unittest.TestCase):
             self.assertEqual(len(cached), 1)
             self.assertIn("早间".encode(), cached[0].read_bytes())
 
-    def test_playlist_change_does_not_refetch_unchanged_epg_sources(self):
+    def test_playlist_change_refetches_epg_even_when_urls_stay(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             playlist = root / "playlist.m3u"
@@ -501,14 +501,13 @@ class ConfigSourceTests(unittest.TestCase):
             playlist.write_text(M3U.replace("CCTV1综合", "更新频道", 1), encoding="utf-8")
             playlist.touch()
             clock = {"now": 0.0}
-            playlist_checks = {"count": 0}
-            original_playlist = service.refresh_playlist
+            seen = {}
+            real_reload_epg = service.reload_epg
 
-            def counting_playlist():
-                original_playlist()
-                playlist_checks["count"] += 1
-                if playlist_checks["count"] >= 1:
-                    raise RuntimeError("stop")
+            def spy_reload_epg(force=False):
+                result = real_reload_epg(force=force)
+                seen["force"] = force
+                raise RuntimeError("stop")
 
             def fake_monotonic():
                 return clock["now"]
@@ -517,18 +516,20 @@ class ConfigSourceTests(unittest.TestCase):
                 self.assertLessEqual(seconds, 300)
                 clock["now"] += seconds
 
-            service.refresh_playlist = counting_playlist
+            service.reload_epg = spy_reload_epg
             with patch.object(bridge.time, "monotonic", side_effect=fake_monotonic), \
                     patch.object(bridge.time, "sleep", side_effect=advance_sleep), \
                     patch.object(bridge, "fetch_xml", side_effect=fake_fetch):
                 with self.assertRaises(RuntimeError):
                     service.refresh_loop()
-            self.assertEqual(playlist_checks["count"], 1)
             self.assertEqual(clock["now"], 300)
+            self.assertIs(seen["force"], True)
             self.assertEqual(calls, [
+                "http://127.0.0.1/first.xml", "http://127.0.0.1/second.xml",
                 "http://127.0.0.1/first.xml", "http://127.0.0.1/second.xml"])
             self.assertIn("更新频道,", service.playlist_text("player.example:5142"))
 
+            service.reload_epg = real_reload_epg
             service.sources = ["http://127.0.0.1/second.xml"]
             with patch.object(bridge.time, "monotonic", return_value=clock["now"]), \
                     patch.object(bridge, "fetch_xml", side_effect=fake_fetch):
@@ -536,7 +537,67 @@ class ConfigSourceTests(unittest.TestCase):
             self.assertEqual(calls, [
                 "http://127.0.0.1/first.xml",
                 "http://127.0.0.1/second.xml",
+                "http://127.0.0.1/first.xml",
+                "http://127.0.0.1/second.xml",
                 "http://127.0.0.1/second.xml"])
+
+    def test_playlist_change_forces_reread_of_same_local_epg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            epg = root / "epg.xml"
+            epg.write_text(FIRST_XML, encoding="utf-8")
+            playlist = root / "playlist.m3u"
+            playlist.write_text(
+                '#EXTM3U x-tvg-url="epg.xml"\n'
+                '#EXTINF:-1 tvg-id="CCTV1" tvg-name="CCTV1" group-title="央视",CCTV1综合\n'
+                + LIVE + "\n",
+                encoding="utf-8",
+            )
+            service = bridge.Bridge(
+                str(playlist), "", root / "cache", TZ, 3600, "tel.m3u", "tel.epg")
+            service.reload_m3u(force=True)
+
+            def titles():
+                found = []
+                for items in service.epg.by_key.values():
+                    for _start, _stop, title, _desc in items:
+                        found.append(title)
+                return found
+
+            with patch.object(bridge.time, "monotonic", return_value=1000):
+                self.assertTrue(service.reload_epg(force=True))
+            self.assertIn("早间", titles())
+            epg.write_text(FIRST_XML.replace("早间", "新节目"), encoding="utf-8")
+            playlist.write_text(
+                playlist.read_text(encoding="utf-8").replace("CCTV1综合", "更新频道"),
+                encoding="utf-8",
+            )
+            playlist.touch()
+            with patch.object(bridge.time, "monotonic", return_value=1010):
+                self.assertFalse(service.reload_epg())
+            self.assertNotIn("新节目", titles())
+
+            clock = {"now": 1010.0}
+            seen = {}
+            real_reload_epg = service.reload_epg
+
+            def spy_reload_epg(force=False):
+                result = real_reload_epg(force=force)
+                seen["force"] = force
+                seen["result"] = result
+                raise RuntimeError("stop")
+
+            service.reload_epg = spy_reload_epg
+            with patch.object(bridge.time, "monotonic", side_effect=lambda: clock["now"]), \
+                    patch.object(bridge.time, "sleep", side_effect=lambda seconds: clock.update(now=clock["now"] + seconds)):
+                with self.assertRaises(RuntimeError):
+                    service.refresh_loop()
+            self.assertEqual(clock["now"], 1310)
+            self.assertIs(seen["force"], True)
+            self.assertTrue(seen["result"])
+            self.assertIn("新节目", titles())
+            self.assertNotIn("早间", titles())
+            self.assertIn("更新频道,", service.playlist_text("player.example:5142"))
 
 
 if __name__ == "__main__":

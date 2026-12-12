@@ -463,7 +463,7 @@ class Bridge:
                     print("playlist refresh failed: %s" % type(exc).__name__, file=sys.stderr, flush=True)
                 if changed:
                     try:
-                        if self.reload_epg():
+                        if self.reload_epg(force=True):
                             epg_due = now + self.refresh_seconds
                     except (OSError, urllib.error.URLError, ValueError) as exc:
                         print("epg refresh failed: %s" % type(exc).__name__, file=sys.stderr, flush=True)

@@ -439,15 +439,15 @@ class IspUpstreamTests(unittest.TestCase):
                     output, _ = proc.communicate(timeout=5)
                 self.assertIn('main config loaded', output)
 
-    def run_option(self, answers, fail_download=False):
+    def run_option(self, answers, fail_download=False, remote=False):
+        remote_setup = 'YEHBP_SCRIPT_DIR=""; YEHBP_ASSET_DIR=""; YEHBP_ASSET_REF="main";\n' if remote else ''
+        download = 'echo CALLED; return 1' if fail_download else 'cp "$ASSET" "$2"'
         harness = f'''
 source "{INSTALLERS}"
-download_yehbp_asset() {{ cp "$ASSET" "$2"; }}
+{remote_setup}download_yehbp_asset() {{ {download}; }}
 enable_isp=""
 mosdns_prompt_isp_upstream "$WORK_DIR"
 '''
-        if fail_download:
-            harness = harness.replace('cp "$ASSET" "$2"', 'return 1')
         return subprocess.run(['bash', '-c', harness], input=answers, text=True,
                               capture_output=True, timeout=10,
                               env=dict(os.environ, ASSET=str(ASSET), WORK_DIR=str(self.root)))
@@ -467,11 +467,38 @@ mosdns_prompt_isp_upstream "$WORK_DIR"
         self.assert_clean()
 
     def test_eof_and_download_failure_stop_without_changes(self):
-        for answers, fail in (('', False), ('y\n', False), ('y\n', True)):
-            self.assertNotEqual(self.run_option(answers, fail).returncode, 0)
+        for answers, fail, remote in (('', False, False), ('y\n', False, False), ('y\n', True, True)):
+            self.assertNotEqual(self.run_option(answers, fail, remote).returncode, 0)
             self.assertEqual((self.root / 'dns.yaml').read_text(), DNS)
             self.assertEqual((self.root / 'config.yaml').read_text(), CONFIG)
             self.assert_clean()
+
+    def test_local_isp_asset_skips_download(self):
+        result = self.run_option('y\n192.0.2.53\n', fail_download=True, remote=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('CALLED', result.stdout + result.stderr)
+        self.assertIn('      - exec: $forward_isp_direct_group', (self.root / 'config.yaml').read_text())
+        self.assert_clean()
+
+    def test_remote_isp_asset_rejects_bad_sha256(self):
+        harness = f'''
+source "{INSTALLERS}"
+YEHBP_SCRIPT_DIR=""
+YEHBP_ASSET_DIR=""
+YEHBP_ASSET_REF="main"
+download_yehbp_asset() {{ printf '#!/bin/bash\\necho tampered\\n' > "$2"; }}
+enable_isp=""
+mosdns_prompt_isp_upstream "$WORK_DIR"
+'''
+        result = subprocess.run(['bash', '-c', harness], input='y\n192.0.2.53\n', text=True,
+                                capture_output=True, timeout=10, errors='replace',
+                                env=dict(os.environ, WORK_DIR=str(self.root)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('SHA-256 校验失败', result.stdout + result.stderr)
+        self.assertIn('assets/mosdns/isp-upstream.sh', result.stdout + result.stderr)
+        self.assertEqual((self.root / 'dns.yaml').read_text(), DNS)
+        self.assertEqual((self.root / 'config.yaml').read_text(), CONFIG)
+        self.assert_clean()
 
 
 if __name__ == '__main__':

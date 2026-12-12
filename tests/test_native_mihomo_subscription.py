@@ -127,13 +127,21 @@ printf 'y\\n' | native_mihomo_delete_subscription
 
     def test_manual_update_shares_lock_and_trap_cleans_on_failure_and_signal(self):
         with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "mihomo"
+            root = Path(tmp)
+            target = root / "mihomo"
             target.mkdir()
             conf = target / "subscription.conf"
             lock = target / ".subscription.lock"
-            conf.write_text('SUBSCRIPTION_URL="https://example.com/sub"\n', encoding="utf-8")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            marker = root / "curl-ran"
+            conf.write_text("URL=https://example.com/sub\n", encoding="utf-8")
+            env = {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
 
-            # 1) Pre-held lock blocks manual update
+            def hidden_names():
+                return sorted(path.name for path in target.iterdir() if path.name.startswith("."))
+
+            # 1) A valid URL still stops on a lock that is already held, before curl.
             lock.mkdir()
             res_busy = self._run_bash(
                 f"""
@@ -142,33 +150,64 @@ native_mihomo_require_python3() {{ return 0; }}
 native_mihomo_manual_update
 """
             )
-            self.assertNotEqual(res_busy.returncode, 0)
-            self.assertTrue(lock.exists())
+            self.assertNotEqual(res_busy.returncode, 0, res_busy.stdout + res_busy.stderr)
+            self.assertIn("已有订阅更新任务正在执行", res_busy.stdout + res_busy.stderr)
+            self.assertEqual(hidden_names(), [".subscription.lock"])
             lock.rmdir()
 
-            # 2) Failure mid-update cleans lock via EXIT trap
+            # 2) The real curl call runs only after the lock exists, then failure cleans it.
+            _write_executable(
+                fake_bin / "curl",
+                f"""#!/bin/sh
+set -eu
+if [ ! -d "{lock}" ]; then
+  echo "curl started without lock" >&2
+  exit 2
+fi
+: > "{marker}"
+exit 1
+""",
+            )
             res_fail = self._run_bash(
                 f"""
 native_mihomo_select_target() {{ NATIVE_MIHOMO_DIR="{target}"; }}
 native_mihomo_require_python3() {{ return 0; }}
-download_file_with_optional_proxy() {{ return 1; }}
 native_mihomo_manual_update
-"""
+""",
+                env,
             )
-            self.assertNotEqual(res_fail.returncode, 0)
-            self.assertFalse(lock.exists(), "lock directory leaked after failed update")
+            self.assertNotEqual(res_fail.returncode, 0, res_fail.stdout + res_fail.stderr)
+            self.assertIn("订阅下载失败", res_fail.stdout + res_fail.stderr)
+            self.assertTrue(marker.is_file(), "curl did not run while the lock was held")
+            self.assertEqual(hidden_names(), [], f"leftovers after failed update: {hidden_names()}")
+            marker.unlink()
 
-            # 3) Signal (TERM) inside subshell cleans lock via trap
+            # 3) SIGTERM to the locked subshell runs the TERM trap and the EXIT cleanup.
+            _write_executable(
+                fake_bin / "curl",
+                f"""#!/bin/sh
+set -eu
+if [ ! -d "{lock}" ]; then
+  echo "curl started without lock" >&2
+  exit 2
+fi
+: > "{marker}"
+kill -TERM "$PPID"
+sleep 2
+exit 1
+""",
+            )
             res_sig = self._run_bash(
                 f"""
 native_mihomo_select_target() {{ NATIVE_MIHOMO_DIR="{target}"; }}
 native_mihomo_require_python3() {{ return 0; }}
-download_file_with_optional_proxy() {{ kill -TERM $$ ; sleep 2; }}
 native_mihomo_manual_update
-"""
+""",
+                env,
             )
-            self.assertNotEqual(res_sig.returncode, 0)
-            self.assertFalse(lock.exists(), "lock directory leaked after SIGTERM")
+            self.assertEqual(res_sig.returncode, 143, res_sig.stdout + res_sig.stderr)
+            self.assertTrue(marker.is_file(), "curl did not run while the lock was held")
+            self.assertEqual(hidden_names(), [], f"leftovers after SIGTERM: {hidden_names()}")
 
 
 if __name__ == "__main__":
