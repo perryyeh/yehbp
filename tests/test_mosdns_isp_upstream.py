@@ -84,7 +84,7 @@ DNS = '''plugins:
           bootstrap: "119.29.29.29"
         - addr: "tls://dot.pub"
           bootstrap: "119.29.29.29"
-          enable_pipeline: true
+          idle_timeout: 10
 
   # 运营商 DNS 占位；由 yehbp 安装时替换，默认不参与国内解析。
   - tag: isp
