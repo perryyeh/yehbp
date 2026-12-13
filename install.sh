@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.13.01"
+APP_VERSION="2026.12.13.02"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -173,44 +173,58 @@ yehbp_compose_up() {
 }
 
 manage_socks5_proxy() {
-    local current input normalized ans
+    local current input normalized ans rc=0
 
-    current="$(configured_socks5_proxy 2>/dev/null || true)"
-    echo "📡 安装/管理 SOCKS5 代理"
-    echo "配置文件：${SOCKS5_PROXY_CONFIG}"
-    if [ -n "$current" ]; then
-        echo "当前代理：$current"
-    elif [ -e "$SOCKS5_PROXY_CONFIG" ]; then
-        echo "当前文件内容无法识别为有效的 IP/域名+端口，将不使用代理。"
-    else
-        echo "当前未配置代理。"
-    fi
-    echo "1）添加/替换 SOCKS5 代理"
-    echo "2）删除 SOCKS5 代理"
-    echo "0）返回"
-    read -r -p "请输入要操作的序号: " ans
-    case "$ans" in
-        1)
-            read -r -p "请输入 SOCKS5 地址（例如 127.0.0.1:1080 或 socks5://proxy.example:1080）: " input
-            normalized="$(normalize_socks5_proxy "$input" 2>/dev/null || true)"
-            if [ -z "$normalized" ]; then
-                echo "❌ 地址无效；仅支持无认证的 IP/域名+端口，端口范围为 1-65535。"
-                return 1
-            fi
-            printf '%s\n' "$input" > "$SOCKS5_PROXY_CONFIG" || return 1
-            echo "✅ 已保存 SOCKS5 代理：$normalized"
-            ;;
-        2)
-            if [ -e "$SOCKS5_PROXY_CONFIG" ]; then
-                rm -f "$SOCKS5_PROXY_CONFIG" || return 1
-                echo "✅ 已删除 SOCKS5 代理配置。"
-            else
-                echo "ℹ️ 未找到 SOCKS5 代理配置。"
-            fi
-            ;;
-        0|"") ;;
-        *) echo "❌ 无效选项。"; return 1 ;;
-    esac
+    while true; do
+        current="$(configured_socks5_proxy 2>/dev/null || true)"
+        echo "📡 安装/管理 SOCKS5 代理"
+        echo "配置文件：${SOCKS5_PROXY_CONFIG}"
+        if [ -n "$current" ]; then
+            echo "当前代理：$current"
+        elif [ -e "$SOCKS5_PROXY_CONFIG" ]; then
+            echo "当前文件内容无法识别为有效的 IP/域名+端口，将不使用代理。"
+        else
+            echo "当前未配置代理。"
+        fi
+        echo "1）添加/替换 SOCKS5 代理"
+        echo "2）删除 SOCKS5 代理"
+        echo "0）返回"
+        if ! read -r -p "[89 SOCKS5 代理] 请输入要操作的序号（0 返回主菜单）: " ans; then
+            echo
+            echo "↩️ 已返回主菜单。"
+            return "$rc"
+        fi
+        case "$ans" in
+            1)
+                read -r -p "请输入 SOCKS5 地址（例如 127.0.0.1:1080 或 socks5://proxy.example:1080）： " input
+                normalized="$(normalize_socks5_proxy "$input" 2>/dev/null || true)"
+                if [ -z "$normalized" ]; then
+                    echo "❌ 地址无效；仅支持无认证的 IP/域名+端口，端口范围为 1-65535。"
+                    continue
+                fi
+                printf '%s\n' "$input" > "$SOCKS5_PROXY_CONFIG" || continue
+                echo "✅ 已保存 SOCKS5 代理：$normalized"
+                ;;
+            2)
+                if [ -e "$SOCKS5_PROXY_CONFIG" ]; then
+                    rm -f "$SOCKS5_PROXY_CONFIG" || continue
+                    echo "✅ 已删除 SOCKS5 代理配置。"
+                else
+                    echo "ℹ️ 未找到 SOCKS5 代理配置。"
+                fi
+                ;;
+            0|"")
+                echo "↩️ 已返回主菜单。"
+                return 0
+                ;;
+            *)
+                echo "❌ 无效选项，请重新输入。"
+                continue
+                ;;
+        esac
+        rc=$?
+        echo "----------------------------"
+    done
 }
 
 download_yehbp_script() {
@@ -286,7 +300,7 @@ yehbp_expected_asset_sha256() {
         assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
         assets/iptv/rtp2httpd.sh) printf '%s\n' "ec2baa0d00be6099b79f8da30c0e8400af4c33bd53f5cad65f3530186e96b4f6" ;;
         assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
-        assets/mihomo/native-subscription.sh) printf '%s\n' "b57478815baf2901be2b50f60c2ac9f020b87d901a0d43364a206b3f98039cd7" ;;
+        assets/mihomo/native-subscription.sh) printf '%s\n' "12c18eaef37037c68ec282ffb17518b36fc1a1dc13c27058a7df02136f1b57fc" ;;
         assets/docker-image-proxy/pull.py) printf '%s\n' "25379117c1b90de3a3321167c0fcfc03ab44984aa2e55e9efd9d4f6037d95d63" ;;
         assets/openwrt/macvlan-bridge.init) printf '%s\n' "370d0892ddf7dd137c24d748e78c18c71d2b858db96d3368324037cca284d12e" ;;
         assets/openwrt/99-macvlan-bridge) printf '%s\n' "bc99d00469f4d0572d710b540ebfe2a9f26f30196907179b528b35cef0a2beb3" ;;
@@ -4238,21 +4252,38 @@ select_mihomo_upstream() {
 }
 
 mosdns_menu() {
-    local choice
-    echo "🔧 mosdns"
-    echo "1）安装 mosdns"
-    echo "2）设置规则更新"
-    echo "0）返回"
-    read -r -p "请输入要操作的序号: " choice || return 1
-    case "$choice" in
-        1) install_mosdns ;;
-        2)
-            load_mosdns_schedule_asset || return 1
-            mosdns_configure_existing
-            ;;
-        0|"") return 0 ;;
-        *) echo "❌ 无效选项。"; return 1 ;;
-    esac
+    local choice rc=0
+    while true; do
+        echo "🔧 mosdns"
+        echo "1）安装 mosdns"
+        echo "2）设置规则更新"
+        echo "0）返回"
+        if ! read -r -p "[19 mosdns] 请输入要操作的序号（0 返回主菜单）: " choice; then
+            echo
+            echo "↩️ 已返回主菜单。"
+            return "$rc"
+        fi
+        case "$choice" in
+            0|"")
+                echo "↩️ 已返回主菜单。"
+                return 0
+                ;;
+            1) install_mosdns ;;
+            2)
+                if ! load_mosdns_schedule_asset; then
+                    echo "❌ 外部脚本加载失败。"
+                    continue
+                fi
+                mosdns_configure_existing
+                ;;
+            *)
+                echo "❌ 无效选项，请重新输入。"
+                continue
+                ;;
+        esac
+        rc=$?
+        echo "----------------------------"
+    done
 }
 
 mosdns_prompt_isp_upstream() {
@@ -5715,22 +5746,37 @@ show_dockcheck_auto_update_status() {
 }
 
 manage_dockcheck_auto_update() {
-    local choice
+    local choice rc=0
 
-    echo "🛠️ 安装/设置/删除/升级 Dockcheck"
-    echo "1）查看 Dockcheck 状态/版本"
-    echo "2）安装/设置 Dockcheck"
-    echo "3）删除 Dockcheck"
-    echo "4）升级Dockcheck版本"
-    echo "0）返回"
-    read -r -p "请输入要操作的序号: " choice
-    case "$choice" in
-        1) show_dockcheck_auto_update_status ;;
-        2) install_dockcheck_auto_update ;;
-        3) cleanup_dockcheck_auto_update ;;
-        4) sync_dockcheck_auto_update_components ;;
-        *) return 0 ;;
-    esac
+    while true; do
+        echo "🛠️ 安装/设置/删除/升级 Dockcheck"
+        echo "1）查看 Dockcheck 状态/版本"
+        echo "2）安装/设置 Dockcheck"
+        echo "3）删除 Dockcheck"
+        echo "4）升级Dockcheck版本"
+        echo "0）返回"
+        if ! read -r -p "[65 Dockcheck] 请输入要操作的序号（0 返回主菜单）: " choice; then
+            echo
+            echo "↩️ 已返回主菜单。"
+            return "$rc"
+        fi
+        case "$choice" in
+            0|"")
+                echo "↩️ 已返回主菜单。"
+                return 0
+                ;;
+            1) show_dockcheck_auto_update_status ;;
+            2) install_dockcheck_auto_update ;;
+            3) cleanup_dockcheck_auto_update ;;
+            4) sync_dockcheck_auto_update_components ;;
+            *)
+                echo "❌ 无效选项，请重新输入。"
+                continue
+                ;;
+        esac
+        rc=$?
+        echo "----------------------------"
+    done
 }
 
 run_dockcheck_manual_action() {
@@ -5768,54 +5814,69 @@ run_dockcheck_auto_update_once() {
         return 1
     fi
 
-    echo "安装目录：$base_dir"
-    echo "1）检查并更新docker compose 容器"
-    echo "2）只检查全部容器，不更新"
-    echo "3）检查/拉取非 compose 容器镜像（不重建容器）"
-    echo "0）返回"
-    read -r -p "请输入要操作的序号: " mode
-    case "$mode" in
-        1)
-            echo "⚠️ 更新会拉取新镜像并重建相关 compose 容器；对应服务网络可能短暂中断。"
-            read -r -p "确认立即更新有新镜像的 compose 容器？[y/N]: " confirm
-            if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-                echo "ℹ️ 已取消更新。"
-                return 0
-            fi
-            run_dockcheck_manual_action "$base_dir" --ignore-delay --fix-mac-interactive
-            ;;
-        2)
-            run_dockcheck_manual_action "$base_dir" --check-only --docker-run --fix-mac-interactive
-            ;;
-        3)
-            non_compose_names=""
-            while IFS= read -r name; do
-                [ -n "$name" ] || continue
-                label="$(docker inspect "$name" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)"
-                if [ -z "$label" ] || [ "$label" = "<no value>" ]; then
-                    non_compose_names="${non_compose_names}${name}"$'\n'
+    while true; do
+        echo "安装目录：$base_dir"
+        echo "1）检查并更新docker compose 容器"
+        echo "2）只检查全部容器，不更新"
+        echo "3）检查/拉取非 compose 容器镜像（不重建容器）"
+        echo "0）返回"
+        if ! read -r -p "[66 Dockcheck 手动检查] 请输入要操作的序号（0 返回主菜单）: " mode; then
+            echo
+            echo "↩️ 已返回主菜单。"
+            return "$rc"
+        fi
+        case "$mode" in
+            1)
+                echo "⚠️ 更新会拉取新镜像并重建相关 compose 容器；对应服务网络可能短暂中断。"
+                read -r -p "确认立即更新有新镜像的 compose 容器？[y/N]: " confirm
+                if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+                    echo "ℹ️ 已取消更新。"
+                    continue
                 fi
-            done < <(docker ps --format '{{.Names}}')
+                run_dockcheck_manual_action "$base_dir" --ignore-delay --fix-mac-interactive
+                ;;
+            2)
+                run_dockcheck_manual_action "$base_dir" --check-only --docker-run --fix-mac-interactive
+                ;;
+            3)
+                non_compose_names=""
+                while IFS= read -r name; do
+                    [ -n "$name" ] || continue
+                    label="$(docker inspect "$name" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)"
+                    if [ -z "$label" ] || [ "$label" = "<no value>" ]; then
+                        non_compose_names="${non_compose_names}${name}"$'\n'
+                    fi
+                done < <(docker ps --format '{{.Names}}')
 
-            if [ -z "$non_compose_names" ]; then
-                echo "ℹ️ 当前没有运行中的非 compose 容器。"
+                if [ -z "$non_compose_names" ]; then
+                    echo "ℹ️ 当前没有运行中的非 compose 容器。"
+                    continue
+                fi
+
+                echo "将检查这些非 compose 容器："
+                printf '%s' "$non_compose_names" | sed 's/^/  - /'
+                echo "⚠️ Dockcheck 对非 compose 容器只会拉取新镜像，不会重建容器。"
+                read -r -p "确认继续？[y/N]: " confirm
+                if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+                    echo "ℹ️ 已取消。"
+                    continue
+                fi
+
+                names_csv="$(printf '%s' "$non_compose_names" | paste -sd, -)"
+                run_dockcheck_manual_action "$base_dir" --ignore-delay --docker-run --fix-mac-interactive "$names_csv"
+                ;;
+            0|"")
+                echo "↩️ 已返回主菜单。"
                 return 0
-            fi
-
-            echo "将检查这些非 compose 容器："
-            printf '%s' "$non_compose_names" | sed 's/^/  - /'
-            echo "⚠️ Dockcheck 对非 compose 容器只会拉取新镜像，不会重建容器。"
-            read -r -p "确认继续？[y/N]: " confirm
-            if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-                echo "ℹ️ 已取消。"
-                return 0
-            fi
-
-            names_csv="$(printf '%s' "$non_compose_names" | paste -sd, -)"
-            run_dockcheck_manual_action "$base_dir" --ignore-delay --docker-run --fix-mac-interactive "$names_csv"
-            ;;
-        *) return 0 ;;
-    esac
+                ;;
+            *)
+                echo "❌ 无效选项，请重新输入。"
+                continue
+                ;;
+        esac
+        rc=$?
+        echo "----------------------------"
+    done
 }
 
 # ========== Docker 安装/升级、容器清理、项目恢复、目录迁移与日志优化 ==========
@@ -7405,29 +7466,52 @@ load_rtp2httpd_asset() {
 }
 
 manage_rtp2httpd_menu() {
-    local choice
+    local choice rc=0
 
-    printf '📺 安装/删除/升级 IPTV（rtp2httpd）\n'
-    echo "本菜单用于安装和配置 rtp2httpd 直播、回放转发服务。"
-    echo "如需获取频道数据并生成播放列表，请参考："
-    echo "https://github.com/perryyeh/yehbp/tree/main/assets/iptv#readme"
-    echo "演示代码：https://github.com/perryyeh/yehbp/blob/main/assets/iptv/iptv.py"
-    echo "该代码已在上海电信环境下测试通过；其他运营商请参考代码自行适配。"
-    echo "1）查看已安装信息"
-    echo "2）安装/设置 rtp2httpd"
-    echo "3）删除配置"
-    echo "4）升级rtp2httpd版本"
-    echo "5）重启 rtp2httpd 实例"
-    echo "0）返回"
-    read -r -p "请输入要操作的序号: " choice
-    case "$choice" in
-        1) load_rtp2httpd_asset && rtp2httpd_show_config ;;
-        2) load_rtp2httpd_asset && rtp2httpd_install ;;
-        3) load_rtp2httpd_asset && rtp2httpd_delete ;;
-        4) load_rtp2httpd_asset && rtp2httpd_upgrade ;;
-        5) load_rtp2httpd_asset && rtp2httpd_restart ;;
-        *) return 0 ;;
-    esac
+    while true; do
+        printf '📺 安装/删除/升级 IPTV（rtp2httpd）\n'
+        echo "本菜单用于安装和配置 rtp2httpd 直播、回放转发服务。"
+        echo "如需获取频道数据并生成播放列表，请参考："
+        echo "https://github.com/perryyeh/yehbp/tree/main/assets/iptv#readme"
+        echo "演示代码：https://github.com/perryyeh/yehbp/blob/main/assets/iptv/iptv.py"
+        echo "该代码已在上海电信环境下测试通过；其他运营商请参考代码自行适配。"
+        echo "1）查看已安装信息"
+        echo "2）安装/设置 rtp2httpd"
+        echo "3）删除配置"
+        echo "4）升级rtp2httpd版本"
+        echo "5）重启 rtp2httpd 实例"
+        echo "0）返回"
+        if ! read -r -p "[80 rtp2httpd] 请输入要操作的序号（0 返回主菜单）: " choice; then
+            echo
+            echo "↩️ 已返回主菜单。"
+            return "$rc"
+        fi
+        case "$choice" in
+            0|"")
+                echo "↩️ 已返回主菜单。"
+                return 0
+                ;;
+            1|2|3|4|5)
+                if ! load_rtp2httpd_asset; then
+                    echo "❌ 外部脚本加载失败。"
+                    continue
+                fi
+                ;;
+            *)
+                echo "❌ 无效选项，请重新输入。"
+                continue
+                ;;
+        esac
+        case "$choice" in
+            1) rtp2httpd_show_config ;;
+            2) rtp2httpd_install ;;
+            3) rtp2httpd_delete ;;
+            4) rtp2httpd_upgrade ;;
+            5) rtp2httpd_restart ;;
+        esac
+        rc=$?
+        echo "----------------------------"
+    done
 }
 
 load_mihomo_subscription_asset() {
@@ -7439,29 +7523,46 @@ load_native_mihomo_subscription_asset() {
 }
 
 manage_mihomo_subscription_menu() {
-    local choice
+    local choice rc=0
 
-    echo "🔧 Mihomo 外部订阅配置"
-    echo "1）添加/修改外部订阅"
-    echo "2）立即更新外部订阅"
-    echo "3）删除外部订阅（保留当前配置）"
-    echo "4）查看订阅更新日志"
-    echo "0）返回"
-    read -r -p "请输入要操作的序号: " choice
-    case "$choice" in
-        0|"") return 0 ;;
-        1|2|3|4) ;;
-        *) echo "❌ 无效选项。"; return 1 ;;
-    esac
+    while true; do
+        echo "🔧 Mihomo 外部订阅配置"
+        echo "1）添加/修改外部订阅"
+        echo "2）立即更新外部订阅"
+        echo "3）删除外部订阅（保留当前配置）"
+        echo "4）查看订阅更新日志"
+        echo "0）返回"
+        if ! read -r -p "[21 Mihomo 外部订阅] 请输入要操作的序号（0 返回主菜单）: " choice; then
+            echo
+            echo "↩️ 已返回主菜单。"
+            return "$rc"
+        fi
+        case "$choice" in
+            0|"")
+                echo "↩️ 已返回主菜单。"
+                return 0
+                ;;
+            1|2|3|4) ;;
+            *)
+                echo "❌ 无效选项，请重新输入。"
+                continue
+                ;;
+        esac
 
-    echo "ℹ️ 正在加载 Mihomo 外部订阅功能脚本…"
-    load_mihomo_subscription_asset || return 1
-    case "$choice" in
-        1) mihomo_subscription_add_or_replace ;;
-        2) mihomo_subscription_manual_update ;;
-        3) mihomo_subscription_delete ;;
-        4) mihomo_subscription_show_log ;;
-    esac
+        echo "ℹ️ 正在加载 Mihomo 外部订阅功能脚本…"
+        if ! load_mihomo_subscription_asset; then
+            echo "❌ 外部脚本加载失败。"
+            continue
+        fi
+        case "$choice" in
+            1) mihomo_subscription_add_or_replace ;;
+            2) mihomo_subscription_manual_update ;;
+            3) mihomo_subscription_delete ;;
+            4) mihomo_subscription_show_log ;;
+        esac
+        rc=$?
+        echo "----------------------------"
+    done
 }
 
 manage_native_mihomo_subscription() {
@@ -7478,7 +7579,7 @@ yehbp_main() {
     show_menu
 
     while true; do
-        if ! read -r -p "请选择功能：" choice; then
+        if ! read -r -p "[主菜单] 请选择功能（0 显示菜单，99 退出）：" choice; then
             echo
             echo "退出脚本。"
             exit 0

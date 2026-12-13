@@ -364,14 +364,21 @@ manage_rtp2httpd_menu'''
         self.assertNotIn('forbidden', self.log.read_text())
 
     def test_menu_two_rejects_dropins_or_ambiguous_execstart(self):
-        for env in ({'DROPINS': '/override.conf'}, {'UNIT': self.env['UNIT'] + '\nExecStart=/bad/rtp2httpd -c /bad.conf'}):
+        cases = (
+            ({'DROPINS': '/override.conf'}, '存在 service drop-in；请先人工核对配置路径'),
+            ({'UNIT': self.env['UNIT'] + '\nExecStart=/bad/rtp2httpd -c /bad.conf'}, '无法确定唯一 ExecStart；未修改'),
+        )
+        for env, expected in cases:
             with self.subTest(env=env):
                 self.log.unlink(missing_ok=True)
                 original_env = self.env.copy()
                 self.env.update(env)
-                r = self.run_install_menu('2\n1\n2\n6000\ny\n')
+                # The submenu stays in the loop after a rejected action; the trailing 0 returns to the main menu.
+                r = self.run_install_menu('2\n1\n2\n6000\ny\n0\n')
                 self.env = original_env
-                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(expected, r.stdout + r.stderr)
+                self.assertIn('↩️ 已返回主菜单。', r.stdout)
                 self.assertEqual(self.conf.read_text(), self.original)
                 self.assertNotIn('restart', self.log.read_text())
                 self.assertNotIn('directory', self.log.read_text())

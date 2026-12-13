@@ -361,21 +361,29 @@ native_mihomo_show_status() {
 }
 
 manage_native_mihomo_subscription_menu() {
-  local choice
+  local choice rc=0
   [ "$PLATFORM" = "openwrt" ] || { echo "ℹ️ 原生 Mihomo 配置订阅当前仅支持 OpenWrt procd。"; return 0; }
-  echo "🔧 原生 Mihomo 完整配置订阅"
-  echo "1）添加/修改配置订阅 URL"
-  echo "2）立即更新配置"
-  echo "3）删除订阅配置和更新日志"
-  echo "4）查看订阅状态"
-  echo "0）返回"
-  read -r -p "请输入要操作的序号: " choice
-  case "$choice" in
-    1) native_mihomo_add_or_replace ;;
-    2) native_mihomo_manual_update ;;
-    3) native_mihomo_delete_subscription ;;
-    4) native_mihomo_show_status ;;
-    0|"") return 0 ;;
-    *) echo "❌ 无效选项。"; return 1 ;;
-  esac
+  while true; do
+    echo "🔧 原生 Mihomo 完整配置订阅"
+    echo "1）添加/修改配置订阅 URL"
+    echo "2）立即更新配置"
+    echo "3）删除订阅配置和更新日志"
+    echo "4）查看订阅状态"
+    echo "0）返回"
+    if ! read -r -p "[22 原生 Mihomo 订阅] 请输入要操作的序号（0 返回主菜单）: " choice; then
+      echo
+      echo "↩️ 已返回主菜单。"
+      return "$rc"
+    fi
+    case "$choice" in
+      1) native_mihomo_add_or_replace ;;
+      2) native_mihomo_manual_update ;;
+      3) native_mihomo_delete_subscription ;;
+      4) native_mihomo_show_status ;;
+      0|"") echo "↩️ 已返回主菜单。"; return 0 ;;
+      *) echo "❌ 无效选项，请重新输入。"; continue ;;
+    esac
+    rc=$?
+    echo "----------------------------"
+  done
 }
