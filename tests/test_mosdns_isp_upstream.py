@@ -81,9 +81,9 @@ DNS = '''plugins:
       concurrent: 1
       upstreams:
         - addr: "https://doh.pub/dns-query"
-          bootstrap: "1.12.12.12"
+          bootstrap: "119.29.29.29"
         - addr: "tls://dot.pub"
-          bootstrap: "120.53.53.53"
+          bootstrap: "119.29.29.29"
           enable_pipeline: true
 
   # 运营商 DNS 占位；由 yehbp 安装时替换，默认不参与国内解析。
