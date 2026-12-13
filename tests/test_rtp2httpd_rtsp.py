@@ -65,6 +65,84 @@ exit 0
         return self.run_shell('rtp2httpd_apply_rtsp ' + ' '.join(map(shlex.quote,
             ['rtp2httpd_demo.service', str(self.conf), str(self.state), iface])))
 
+    def test_show_config_lists_status_and_version_before_details(self):
+        binary = self.base / 'rtp2httpd'
+        binary.write_text('#!/bin/bash\n[ "$1" = --version ] || exit 1\nprintf "\\n  rtp2httpd v1.2.3  \\nignored\\n" >&2\n')
+        binary.chmod(0o755)
+        extra = '''systemctl() {
+case "$1" in
+is-enabled) echo enabled;;
+is-active) echo active;;
+*) command systemctl "$@";;
+esac
+}'''
+        r = self.run_install_menu('1\n1\n0\n', extra=extra)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('1）查看 rtp2httpd 状态/版本', r.stdout)
+        listing, details = r.stdout.split('=== rtp2httpd_tel.service', 1)
+        self.assertIn('  1）tel（rtp2httpd_tel.service） | 状态：enabled / active | 版本：rtp2httpd v1.2.3\n', listing)
+        self.assertIn(f'二进制路径：{binary}\nrtp2httpd 版本：rtp2httpd v1.2.3\n服务状态：enabled / active\n' + self.original, details)
+        self.assertIn('RTSP 专用接口：media', details)
+        self.assertNotIn('ignored', r.stdout)
+
+    def test_upgrade_reports_before_and_after_versions(self):
+        binary = self.base / 'rtp2httpd'
+        binary.write_text('#!/bin/bash\necho "rtp2httpd v1.0"\n')
+        binary.chmod(0o755)
+        body = '''rtp2httpd_require_commands() { :; }
+rtp2httpd_list_instances() { RTP2HTTPD_LIST_SERVICES=(rtp2httpd_demo.service); }
+rtp2httpd_download_binary() {
+    printf '#!/bin/bash\\necho "rtp2httpd v2.0"\\n' > "$1/rtp2httpd"
+}
+rtp2httpd_upgrade'''
+        r = self.run_shell(body)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('当前版本：rtp2httpd v1.0\n', r.stdout)
+        self.assertLess(r.stdout.index('当前版本：'), r.stdout.index('⬇️'))
+        self.assertIn('（rtp2httpd v1.0 → rtp2httpd v2.0）', r.stdout)
+        self.assertIn('重启 1 个运行中的实例', r.stdout)
+        self.assertIn('restart rtp2httpd_demo.service', self.log.read_text())
+
+    def test_show_config_unrecognized_version(self):
+        binary = self.base / 'rtp2httpd'
+        for command in ('echo misleading; exit 1', 'printf " \\n\\t\\n"'):
+            with self.subTest(command=command):
+                binary.write_text('#!/bin/bash\n' + command + '\n')
+                binary.chmod(0o755)
+                r = self.run_install_menu('1\n1\n0\n')
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                listing, details = r.stdout.split('=== rtp2httpd_tel.service', 1)
+                self.assertIn('| 版本：无法识别\n', listing)
+                self.assertIn('rtp2httpd 版本：无法识别\n', details)
+                self.assertNotIn('misleading', r.stdout)
+
+    def test_show_config_all_and_cancel_preserve_files(self):
+        for choice in ('a', 'A', '0', '', None):
+            with self.subTest(choice=choice):
+                before = self.state.read_bytes()
+                r = self.run_install_menu('1\n' + (choice + '\n0\n' if choice is not None else ''),
+                                          ('tel', 'zeta'))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn('  1）tel（rtp2httpd_tel.service）', r.stdout)
+                self.assertIn('  2）zeta（rtp2httpd_zeta.service）', r.stdout)
+                self.assertIn('| 版本：未安装\n', r.stdout)
+                self.assertEqual(r.stdout.count('\n=== rtp2httpd_'), 2 if choice in ('a', 'A') else 0)
+                self.assertEqual(self.conf.read_text(), self.original)
+                self.assertEqual(self.state.read_bytes(), before)
+                self.assertNotIn('restart', self.log.read_text())
+
+    def test_service_status_fallback_and_inactive_state(self):
+        for body, expected in [
+            ('systemctl() { return 1; }', '未安装 / 未运行'),
+            ('systemctl() { case "$1" in is-enabled) echo disabled; return 1;; is-active) echo inactive; return 3;; esac; }',
+             'disabled / inactive'),
+            ('command() { return 1; }', '未安装 / 未运行'),
+        ]:
+            with self.subTest(expected=expected):
+                r = self.run_shell(body + '\nrtp2httpd_service_status_text rtp2httpd_demo.service')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), expected)
+
     def test_exact_update_metadata_and_isolation(self):
         peer = self.base / 'rtp2httpd_peer.conf'
         peer.write_text('peer')

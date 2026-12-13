@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.13.02"
+APP_VERSION="2026.12.13.03"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -298,7 +298,7 @@ yehbp_expected_asset_sha256() {
     case "$1" in
         assets/mosdns/schedule.sh) printf '%s\n' "f9fd884eb53a43de4514690d6653402e78334aa246d7faeec84b55c2b1e998d8" ;;
         assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
-        assets/iptv/rtp2httpd.sh) printf '%s\n' "ec2baa0d00be6099b79f8da30c0e8400af4c33bd53f5cad65f3530186e96b4f6" ;;
+        assets/iptv/rtp2httpd.sh) printf '%s\n' "1d33b3ea95bcdc2406e2aa87da55ba0af26af92c3888b5c53b93a218936531f2" ;;
         assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
         assets/mihomo/native-subscription.sh) printf '%s\n' "12c18eaef37037c68ec282ffb17518b36fc1a1dc13c27058a7df02136f1b57fc" ;;
         assets/docker-image-proxy/pull.py) printf '%s\n' "25379117c1b90de3a3321167c0fcfc03ab44984aa2e55e9efd9d4f6037d95d63" ;;
@@ -7475,7 +7475,7 @@ manage_rtp2httpd_menu() {
         echo "https://github.com/perryyeh/yehbp/tree/main/assets/iptv#readme"
         echo "演示代码：https://github.com/perryyeh/yehbp/blob/main/assets/iptv/iptv.py"
         echo "该代码已在上海电信环境下测试通过；其他运营商请参考代码自行适配。"
-        echo "1）查看已安装信息"
+        echo "1）查看 rtp2httpd 状态/版本"
         echo "2）安装/设置 rtp2httpd"
         echo "3）删除配置"
         echo "4）升级rtp2httpd版本"

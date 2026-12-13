@@ -70,7 +70,7 @@ YehBP 主要用于在局域网内搭建轻量旁路网关。核心容器是：
 | 70 | 迁移本机 overlay2 Docker 目录 |
 | 71 | 优化 Docker 日志（保留其余配置） |
 | 72 | 优化 journald 日志             |
-| 80 | 查看/安装/设置/删除/升级/重启 IPTV（rtp2httpd） |
+| 80 | 查看状态/版本与配置、安装/设置/删除/升级/重启 IPTV（rtp2httpd） |
 | 89 | 安装/管理 SOCKS5 代理（含安装镜像） |
 | 90 | 创建macvlan bridge            |
 | 91 | 删除macvlan bridge            |
@@ -353,7 +353,7 @@ ip -6 route get <当前 DNS 返回的 Fake IPv6>
 
 #### 6.8 IPTV（rtp2httpd，菜单 80）
 
-支持带 NetworkManager 和 systemd 的 Linux/NAS，不支持 OpenWrt。菜单 80 可查看已安装信息、安装/设置、删除、升级或重启。
+支持带 NetworkManager 和 systemd 的 Linux/NAS，不支持 OpenWrt。菜单 80 可查看状态/版本与配置、安装/设置、删除、升级或重启。
 
 安装/设置时，选已有实例只改其中一项；新建则按提示配置网卡、VLAN、监听地址和端口。可在同一处设置组播直播、FCC 快速换台和 RTSP 回放。新建和再次进入已有实例，都会给该实例拥有的 IPTV 连接显式设置 `ipv4.ignore-auto-dns=yes` 和 `ipv6.ignore-auto-dns=yes`，不改变已有 IPv4/IPv6 地址方法。DHCP 继续提供地址和专用路由；已有实例不会因此重建网络。
 
