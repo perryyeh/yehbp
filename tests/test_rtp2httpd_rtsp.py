@@ -67,7 +67,15 @@ exit 0
 
     def test_show_config_lists_status_and_version_before_details(self):
         binary = self.base / 'rtp2httpd'
-        binary.write_text('#!/bin/bash\n[ "$1" = --version ] || exit 1\nprintf "\\n  rtp2httpd v1.2.3  \\nignored\\n" >&2\n')
+        binary.write_text(
+            '#!/bin/bash\n'
+            'if [ "$1" = -h ]; then\n'
+            '  printf "rtp2httpd - Multicast RTP to Unicast HTTP stream convertor\\n\\nVersion 3.17.2\\n\\nignored\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            'echo "unrecognized option: $1" >&2\n'
+            'exit 1\n'
+        )
         binary.chmod(0o755)
         extra = '''systemctl() {
 case "$1" in
@@ -80,26 +88,26 @@ esac
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('1）查看 rtp2httpd 状态/版本', r.stdout)
         listing, details = r.stdout.split('=== rtp2httpd_tel.service', 1)
-        self.assertIn('  1）tel（rtp2httpd_tel.service） | 状态：enabled / active | 版本：rtp2httpd v1.2.3\n', listing)
-        self.assertIn(f'二进制路径：{binary}\nrtp2httpd 版本：rtp2httpd v1.2.3\n服务状态：enabled / active\n' + self.original, details)
+        self.assertIn('  1）tel（rtp2httpd_tel.service） | 状态：enabled / active | 版本：3.17.2\n', listing)
+        self.assertIn(f'二进制路径：{binary}\nrtp2httpd 版本：3.17.2\n服务状态：enabled / active\n' + self.original, details)
         self.assertIn('RTSP 专用接口：media', details)
         self.assertNotIn('ignored', r.stdout)
 
     def test_upgrade_reports_before_and_after_versions(self):
         binary = self.base / 'rtp2httpd'
-        binary.write_text('#!/bin/bash\necho "rtp2httpd v1.0"\n')
+        binary.write_text('#!/bin/bash\n[ "$1" = -h ] || exit 1\nprintf "rtp2httpd\\n\\nVersion 3.17.2\\n"\n')
         binary.chmod(0o755)
         body = '''rtp2httpd_require_commands() { :; }
 rtp2httpd_list_instances() { RTP2HTTPD_LIST_SERVICES=(rtp2httpd_demo.service); }
 rtp2httpd_download_binary() {
-    printf '#!/bin/bash\\necho "rtp2httpd v2.0"\\n' > "$1/rtp2httpd"
+    printf '#!/bin/bash\\n[ "$1" = -h ] || exit 1\\nprintf "rtp2httpd\\\\n\\\\nVersion 3.18.0\\\\n"\\n' > "$1/rtp2httpd"
 }
 rtp2httpd_upgrade'''
         r = self.run_shell(body)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('当前版本：rtp2httpd v1.0\n', r.stdout)
+        self.assertIn('当前版本：3.17.2\n', r.stdout)
         self.assertLess(r.stdout.index('当前版本：'), r.stdout.index('⬇️'))
-        self.assertIn('（rtp2httpd v1.0 → rtp2httpd v2.0）', r.stdout)
+        self.assertIn('（3.17.2 → 3.18.0）', r.stdout)
         self.assertIn('重启 1 个运行中的实例', r.stdout)
         self.assertIn('restart rtp2httpd_demo.service', self.log.read_text())
 

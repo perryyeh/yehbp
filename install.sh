@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.13.03"
+APP_VERSION="2026.12.13.04"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -298,7 +298,7 @@ yehbp_expected_asset_sha256() {
     case "$1" in
         assets/mosdns/schedule.sh) printf '%s\n' "f9fd884eb53a43de4514690d6653402e78334aa246d7faeec84b55c2b1e998d8" ;;
         assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
-        assets/iptv/rtp2httpd.sh) printf '%s\n' "1d33b3ea95bcdc2406e2aa87da55ba0af26af92c3888b5c53b93a218936531f2" ;;
+        assets/iptv/rtp2httpd.sh) printf '%s\n' "3d6b93b1c789ba9aed0347ab30952798eaf50858feba5e9adb30475dd46817cc" ;;
         assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
         assets/mihomo/native-subscription.sh) printf '%s\n' "12c18eaef37037c68ec282ffb17518b36fc1a1dc13c27058a7df02136f1b57fc" ;;
         assets/docker-image-proxy/pull.py) printf '%s\n' "25379117c1b90de3a3321167c0fcfc03ab44984aa2e55e9efd9d4f6037d95d63" ;;

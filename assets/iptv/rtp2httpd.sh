@@ -1161,16 +1161,20 @@ rtp2httpd_service_binary_path() {
 }
 
 rtp2httpd_binary_version() {
-    local binary="$1" output version
+    local binary="$1" output version=""
     if [ ! -x "$binary" ]; then
         echo "未安装"
         return 0
     fi
-    if ! output="$("$binary" --version 2>&1)"; then
-        echo "无法识别"
-        return 0
+    if output="$("$binary" -h 2>&1)"; then
+        version="$(printf '%s\n' "$output" | awk 'tolower($1) == "version" && NF >= 2 {print $2; exit}')"
     fi
-    version="$(printf '%s\n' "$output" | awk '{gsub(/^[[:space:]]+|[[:space:]]+$/, "")} NF {print; exit}')"
+    if [ -z "$version" ] && output="$("$binary" --version 2>&1)"; then
+        version="$(printf '%s\n' "$output" | awk 'tolower($1) == "version" && NF >= 2 {print $2; exit}')"
+        if [ -z "$version" ]; then
+            version="$(printf '%s\n' "$output" | awk '{gsub(/^[[:space:]]+|[[:space:]]+$/, "")} NF {print; exit}')"
+        fi
+    fi
     printf '%s\n' "${version:-无法识别}"
 }
 
