@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.13.04"
+APP_VERSION="2026.12.13.05"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -200,14 +200,15 @@ manage_socks5_proxy() {
                 normalized="$(normalize_socks5_proxy "$input" 2>/dev/null || true)"
                 if [ -z "$normalized" ]; then
                     echo "❌ 地址无效；仅支持无认证的 IP/域名+端口，端口范围为 1-65535。"
+                    rc=1
                     continue
                 fi
-                printf '%s\n' "$input" > "$SOCKS5_PROXY_CONFIG" || continue
+                printf '%s\n' "$input" > "$SOCKS5_PROXY_CONFIG" || { rc=$?; continue; }
                 echo "✅ 已保存 SOCKS5 代理：$normalized"
                 ;;
             2)
                 if [ -e "$SOCKS5_PROXY_CONFIG" ]; then
-                    rm -f "$SOCKS5_PROXY_CONFIG" || continue
+                    rm -f "$SOCKS5_PROXY_CONFIG" || { rc=$?; continue; }
                     echo "✅ 已删除 SOCKS5 代理配置。"
                 else
                     echo "ℹ️ 未找到 SOCKS5 代理配置。"
@@ -298,7 +299,7 @@ yehbp_expected_asset_sha256() {
     case "$1" in
         assets/mosdns/schedule.sh) printf '%s\n' "f9fd884eb53a43de4514690d6653402e78334aa246d7faeec84b55c2b1e998d8" ;;
         assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
-        assets/iptv/rtp2httpd.sh) printf '%s\n' "3d6b93b1c789ba9aed0347ab30952798eaf50858feba5e9adb30475dd46817cc" ;;
+        assets/iptv/rtp2httpd.sh) printf '%s\n' "487e442f013178182b7c2b1569a76ae0763e895631bea1b52a7646a1befba33e" ;;
         assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
         assets/mihomo/native-subscription.sh) printf '%s\n' "12c18eaef37037c68ec282ffb17518b36fc1a1dc13c27058a7df02136f1b57fc" ;;
         assets/docker-image-proxy/pull.py) printf '%s\n' "25379117c1b90de3a3321167c0fcfc03ab44984aa2e55e9efd9d4f6037d95d63" ;;
@@ -4270,10 +4271,11 @@ mosdns_menu() {
                 ;;
             1) install_mosdns ;;
             2)
-                if ! load_mosdns_schedule_asset; then
+                load_mosdns_schedule_asset || {
+                    rc=$?
                     echo "❌ 外部脚本加载失败。"
                     continue
-                fi
+                }
                 mosdns_configure_existing
                 ;;
             *)
@@ -7492,10 +7494,11 @@ manage_rtp2httpd_menu() {
                 return 0
                 ;;
             1|2|3|4|5)
-                if ! load_rtp2httpd_asset; then
+                load_rtp2httpd_asset || {
+                    rc=$?
                     echo "❌ 外部脚本加载失败。"
                     continue
-                fi
+                }
                 ;;
             *)
                 echo "❌ 无效选项，请重新输入。"
@@ -7550,10 +7553,11 @@ manage_mihomo_subscription_menu() {
         esac
 
         echo "ℹ️ 正在加载 Mihomo 外部订阅功能脚本…"
-        if ! load_mihomo_subscription_asset; then
+        load_mihomo_subscription_asset || {
+            rc=$?
             echo "❌ 外部脚本加载失败。"
             continue
-        fi
+        }
         case "$choice" in
             1) mihomo_subscription_add_or_replace ;;
             2) mihomo_subscription_manual_update ;;

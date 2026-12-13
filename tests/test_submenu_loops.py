@@ -132,6 +132,8 @@ run_dockcheck_auto_update_once
 
     def test_non_root_still_returns_immediately(self):
         body = function(INSTALL, "run_dockcheck_auto_update_once")
+        # Force a non-root effective UID so the guard behaves the same when tests run as root.
+        body = body.replace('"${EUID:-$(id -u)}"', '"1000"')
         code = body + '''
 find_dockcheck_auto_update_base() { echo UNEXPECTED-LOOKUP; return 0; }
 run_dockcheck_manual_action() { echo UNEXPECTED-ACTION; }
@@ -211,6 +213,47 @@ manage_socks5_proxy
             self.assertIn("地址无效", result.stdout)
             self.assertIn("↩️ 已返回主菜单。", result.stdout)
             self.assertFalse(conf.exists())
+
+    def test_socks5_failure_before_eof_keeps_nonzero_exit(self):
+        with tempfile.TemporaryDirectory() as box:
+            conf = Path(box) / "proxy.conf"
+            base_code = function(INSTALL, "manage_socks5_proxy") + f"""
+SOCKS5_PROXY_CONFIG="@CONFIG@"
+configured_socks5_proxy() {{ :; }}
+normalize_socks5_proxy() {{ echo "$1"; }}
+manage_socks5_proxy
+"""
+            invalid = run(base_code.replace("@CONFIG@", str(conf)).replace(
+                'normalize_socks5_proxy() { echo "$1"; }', "normalize_socks5_proxy() { return 1; }"),
+                "1\nbad host\n")
+            self.assertEqual(invalid.returncode, 1, invalid.stdout + invalid.stderr)
+            self.assertFalse(conf.exists())
+
+            # 写入失败：目标路径是目录，printf 重定向失败后 EOF 仍应返回非零。
+            target = Path(box) / "as-dir"
+            target.mkdir()
+            unwritable = run(base_code.replace("@CONFIG@", str(target)), "1\n127.0.0.1:1080\n")
+            self.assertEqual(unwritable.returncode, 1, unwritable.stdout + unwritable.stderr)
+
+    def test_asset_load_failure_before_eof_keeps_nonzero_exit(self):
+        for name, loader, stdin in [
+            ("mosdns_menu", "load_mosdns_schedule_asset", "2\n"),
+            ("manage_rtp2httpd_menu", "load_rtp2httpd_asset", "1\n"),
+            ("manage_mihomo_subscription_menu", "load_mihomo_subscription_asset", "1\n"),
+        ]:
+            with self.subTest(menu=name):
+                code = function(INSTALL, name) + f"""
+{loader}() {{ return 7; }}
+mosdns_configure_existing() {{ echo UNEXPECTED-configure; }}
+rtp2httpd_show_config() {{ echo UNEXPECTED-show; }}
+mihomo_subscription_add_or_replace() {{ echo UNEXPECTED-add; }}
+{name}
+"""
+                result = run(code, stdin)
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertIn("❌ 外部脚本加载失败。", result.stdout)
+                self.assertIn("↩️ 已返回主菜单。", result.stdout)
+                self.assertNotIn("UNEXPECTED", result.stdout)
 
     def test_native_mihomo_submenu_loops_and_keeps_platform_check_outside(self):
         code = function(NATIVE, "manage_native_mihomo_subscription_menu") + """

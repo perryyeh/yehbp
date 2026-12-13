@@ -1160,36 +1160,77 @@ rtp2httpd_service_binary_path() {
     printf '%s/rtp2httpd\n' "$(dirname "$config")"
 }
 
+# 只从 version / Version: / rtp2httpd 开头的行取严格版本号，避免把 stderr
+# 警告或帮助正文里的首个非空行误当成版本。
+rtp2httpd_parse_version() {
+    awk '
+        {
+            line = tolower($0)
+            if (line !~ /^[[:space:]]*(version:?([^[:alnum:]]|$)|rtp2httpd([^[:alnum:]]|$))/) next
+            if (match($0, /v?[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9._-]+)?/)) {
+                print substr($0, RSTART, RLENGTH)
+                exit
+            }
+        }
+    '
+}
+
 rtp2httpd_binary_version() {
     local binary="$1" output version=""
     if [ ! -x "$binary" ]; then
         echo "未安装"
         return 0
     fi
-    if output="$("$binary" -h 2>&1)"; then
-        version="$(printf '%s\n' "$output" | awk 'tolower($1) == "version" && NF >= 2 {print $2; exit}')"
-    fi
-    if [ -z "$version" ] && output="$("$binary" --version 2>&1)"; then
-        version="$(printf '%s\n' "$output" | awk 'tolower($1) == "version" && NF >= 2 {print $2; exit}')"
-        if [ -z "$version" ]; then
-            version="$(printf '%s\n' "$output" | awk '{gsub(/^[[:space:]]+|[[:space:]]+$/, "")} NF {print; exit}')"
-        fi
+    # -h 常以非零状态退出（如 64），但正文仍带版本号，先取正文再判断状态。
+    output="$("$binary" -h 2>&1)" || true
+    version="$(printf '%s\n' "$output" | rtp2httpd_parse_version)"
+    if [ -z "$version" ]; then
+        output="$("$binary" --version 2>&1)" || true
+        version="$(printf '%s\n' "$output" | rtp2httpd_parse_version)"
     fi
     printf '%s\n' "${version:-无法识别}"
 }
 
 rtp2httpd_service_status_text() {
     local service="$1" enabled="" active=""
-    if command -v systemctl >/dev/null 2>&1; then
-        enabled="$(systemctl is-enabled "$service" 2>/dev/null || true)"
-        active="$(systemctl is-active "$service" 2>/dev/null || true)"
+    if ! command -v systemctl >/dev/null 2>&1; then
+        printf '%s\n' "状态未知"
+        return 0
     fi
-    printf '%s / %s\n' "${enabled:-未安装}" "${active:-未运行}"
+    enabled="$(systemctl is-enabled "$service" 2>/dev/null || true)"
+    active="$(systemctl is-active "$service" 2>/dev/null || true)"
+    if [ -z "$enabled" ] && [ -z "$active" ]; then
+        printf '%s\n' "状态未知"
+        return 0
+    fi
+    printf '%s / %s\n' "${enabled:-未知}" "${active:-未知}"
+}
+
+# 单次 rtp2httpd_show_config 内按二进制路径缓存版本；数组只能在调用方（父 shell）
+# 里追加，所以这里用全局变量回传结果，不要改成 $(...) 调用。
+RTP2HTTPD_VERSION_CACHE_PATHS=()
+RTP2HTTPD_VERSION_CACHE_VERSIONS=()
+RTP2HTTPD_CACHED_VERSION=""
+
+rtp2httpd_lookup_binary_version() {
+    local binary="$1" i
+    for i in "${!RTP2HTTPD_VERSION_CACHE_PATHS[@]}"; do
+        if [ "${RTP2HTTPD_VERSION_CACHE_PATHS[$i]}" = "$binary" ]; then
+            RTP2HTTPD_CACHED_VERSION="${RTP2HTTPD_VERSION_CACHE_VERSIONS[$i]}"
+            return 0
+        fi
+    done
+    RTP2HTTPD_CACHED_VERSION="$(rtp2httpd_binary_version "$binary")"
+    RTP2HTTPD_VERSION_CACHE_PATHS+=("$binary")
+    RTP2HTTPD_VERSION_CACHE_VERSIONS+=("$RTP2HTTPD_CACHED_VERSION")
 }
 
 rtp2httpd_show_config() {
     local choice service instance config binary version status i
     local -a selected_services=()
+
+    RTP2HTTPD_VERSION_CACHE_PATHS=()
+    RTP2HTTPD_VERSION_CACHE_VERSIONS=()
 
     rtp2httpd_list_instances
     if [ ${#RTP2HTTPD_LIST_SERVICES[@]} -eq 0 ]; then
@@ -1203,7 +1244,8 @@ rtp2httpd_show_config() {
         instance="${instance%.service}"
         instance="${instance#_}"
         binary="$(rtp2httpd_service_binary_path "$service" 2>/dev/null || true)"
-        version="$(rtp2httpd_binary_version "$binary")"
+        rtp2httpd_lookup_binary_version "$binary"
+        version="$RTP2HTTPD_CACHED_VERSION"
         status="$(rtp2httpd_service_status_text "$service")"
         printf '  %d）%s（%s） | 状态：%s | 版本：%s\n' "$((i + 1))" "${instance:-默认}" "$service" "$status" "$version"
     done
@@ -1227,7 +1269,8 @@ rtp2httpd_show_config() {
         printf '\n=== %s（%s）===\n' "$service" "$config"
         binary="$(rtp2httpd_service_binary_path "$service" 2>/dev/null || true)"
         printf '二进制路径：%s\n' "${binary:-未找到}"
-        printf 'rtp2httpd 版本：%s\n' "$(rtp2httpd_binary_version "$binary")"
+        rtp2httpd_lookup_binary_version "$binary"
+        printf 'rtp2httpd 版本：%s\n' "$RTP2HTTPD_CACHED_VERSION"
         printf '服务状态：%s\n' "$(rtp2httpd_service_status_text "$service")"
         cat "$config"
         rtp2httpd_rtsp_config status "$config" "${config%.conf}.env" || return 1
@@ -1235,7 +1278,7 @@ rtp2httpd_show_config() {
 }
 
 rtp2httpd_upgrade() {
-    local -a app_dirs=() services=()
+    local -a app_dirs=() services=() failed_services=()
     local service binary app_dir choice i selected before_ver after_ver restarted=0
 
     rtp2httpd_require_commands || return 1
@@ -1275,13 +1318,20 @@ rtp2httpd_upgrade() {
         [ "$binary" = "${selected}/rtp2httpd" ] || continue
         services+=("$service")
         if systemctl is-active --quiet "$service"; then
-            systemctl restart "$service" || {
+            # 单个实例重启失败不中断循环，其余实例继续重启，最后统一汇总失败。
+            if systemctl restart "$service"; then
+                restarted=$((restarted + 1))
+            else
+                failed_services+=("$service")
                 echo "❌ ${service} 重启失败；请检查：journalctl -u ${service}"
-                return 1
-            }
-            restarted=$((restarted + 1))
+            fi
         fi
     done
+    if [ ${#failed_services[@]} -gt 0 ]; then
+        echo "❌ rtp2httpd 二进制已升级（${before_ver} → ${after_ver}），但 ${#failed_services[@]} 个实例重启失败：${failed_services[*]}"
+        echo "ℹ️ 已成功重启 ${restarted} 个运行中的实例。"
+        return 1
+    fi
     echo "✅ rtp2httpd 二进制已升级（${before_ver} → ${after_ver}）；重启 ${restarted} 个运行中的实例。"
     [ ${#services[@]} -gt 0 ] || echo "ℹ️ 当前没有引用该二进制的 YehBP 命名 service。"
 }

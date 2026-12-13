@@ -141,15 +141,119 @@ rtp2httpd_upgrade'''
 
     def test_service_status_fallback_and_inactive_state(self):
         for body, expected in [
-            ('systemctl() { return 1; }', '未安装 / 未运行'),
+            ('systemctl() { return 1; }', '状态未知'),
             ('systemctl() { case "$1" in is-enabled) echo disabled; return 1;; is-active) echo inactive; return 3;; esac; }',
              'disabled / inactive'),
-            ('command() { return 1; }', '未安装 / 未运行'),
+            ('command() { return 1; }', '状态未知'),
+            ('systemctl() { case "$1" in is-enabled) echo enabled;; is-active) return 1;; esac; }', 'enabled / 未知'),
         ]:
             with self.subTest(expected=expected):
                 r = self.run_shell(body + '\nrtp2httpd_service_status_text rtp2httpd_demo.service')
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stdout.strip(), expected)
+
+    def test_service_status_unknown_when_systemctl_outputs_nothing(self):
+        body = ('rtp2httpd_service_status_text rtp2httpd_demo.service')
+        # systemctl 存在但总线报错、两个状态都为空时不能伪装成 未安装/未运行。
+        r = self.run_shell('systemctl() { echo "Failed to connect to bus: No such file or directory" >&2; return 1; }\n' + body)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), '状态未知')
+
+    def test_binary_version_parses_help_with_nonzero_exit(self):
+        binary = self.base / 'rtp2httpd'
+        body = r'''case "$1" in
+-h) printf 'Usage: rtp2httpd [options]\n\nVersion 3.17.2\n'; exit 64 ;;
+*) printf 'rtp2httpd version 9.9.9\n'; exit 0 ;;
+esac'''
+        binary.write_text('#!/bin/bash\n' + body + '\n')
+        binary.chmod(0o755)
+        r = self.run_shell('rtp2httpd_binary_version ' + shlex.quote(str(binary)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # -h 以 64 退出也要读取其正文；不能回落到 --version 的 9.9.9。
+        self.assertEqual(r.stdout.strip(), '3.17.2')
+
+    def test_binary_version_ignores_stderr_warnings(self):
+        cases = [
+            # --version 先向 stderr 打警告，随后才是严格版本行。
+            (r'''case "$1" in
+-h) printf 'Usage: rtp2httpd [options]\n'; exit 1 ;;
+--version) printf 'rtp2httpd: warning: unknown option\nVersion: 3.17.2\n' >&2; exit 0 ;;
+esac''', '3.17.2'),
+            # 只有警告行时不得把首个非空行当成版本号。
+            (r'''case "$1" in
+*) printf 'rtp2httpd: warning: broken pipe\n' >&2; exit 1 ;;
+esac''', '无法识别'),
+            # rtp2httpd 开头的版本行也要接受，含预发布后缀。
+            (r'''printf 'rtp2httpd 3.18.0-beta.1\n\nextra help text\n' ''', '3.18.0-beta.1'),
+        ]
+        binary = self.base / 'rtp2httpd'
+        for body, expected in cases:
+            with self.subTest(expected=expected):
+                binary.write_text('#!/bin/bash\n' + body + '\n')
+                binary.chmod(0o755)
+                r = self.run_shell('rtp2httpd_binary_version ' + shlex.quote(str(binary)))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), expected)
+                self.assertNotIn('warning', r.stdout)
+
+    def test_shared_binary_version_probed_once_for_list_and_all_details(self):
+        binary = self.base / 'rtp2httpd'
+        counter = self.base / 'h-count'
+        binary.write_text(
+            '#!/bin/bash\n'
+            f'echo x >> {shlex.quote(str(counter))}\n'
+            'printf "rtp2httpd\\n\\nVersion 3.17.2\\n"\n'
+        )
+        binary.chmod(0o755)
+        extra = '''systemctl() {
+case "$1" in
+is-enabled) echo enabled; return 0;;
+is-active) echo active; return 0;;
+*) command systemctl "$@";;
+esac
+}'''
+        body = f'''rtp2httpd_list_instances() {{ RTP2HTTPD_LIST_SERVICES=(rtp2httpd_demo.service rtp2httpd_peer.service); }}
+rtp2httpd_service_binary_path() {{ printf '%s\\n' {shlex.quote(str(binary))}; }}
+rtp2httpd_service_config_path() {{ printf '%s\\n' {shlex.quote(str(self.conf))}; }}
+{extra}
+rtp2httpd_show_config'''
+        r = self.run_shell(body, 'a\n')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(counter.read_text().count('x'), 1, r.stdout)
+        self.assertEqual(r.stdout.count('版本：3.17.2'), 4, r.stdout)
+
+    def test_upgrade_restarts_remaining_instances_after_one_failure(self):
+        share = self.base / 'share'
+        share.mkdir()
+        binary = share / 'rtp2httpd'
+        binary.write_text('#!/bin/bash\n[ "$1" = -h ] || exit 1\nprintf "rtp2httpd\\n\\nVersion 3.18.0\\n"\n')
+        binary.chmod(0o755)
+        body = f'''rtp2httpd_require_commands() {{ :; }}
+rtp2httpd_list_instances() {{ RTP2HTTPD_LIST_SERVICES=(rtp2httpd_a.service rtp2httpd_b.service rtp2httpd_c.service); }}
+rtp2httpd_service_binary_path() {{ printf '%s\\n' {shlex.quote(str(binary))}; }}
+rtp2httpd_download_binary() {{
+    printf '#!/bin/bash\\n[ "$1" = -h ] || exit 1\\nprintf "rtp2httpd\\\\n\\\\nVersion 3.19.0\\\\n"\\n' > "$1/rtp2httpd"
+    chmod 755 "$1/rtp2httpd"
+}}
+systemctl() {{
+    printf '%s\\n' "$*" >> "$LOG"
+    [ "$*" = "restart rtp2httpd_b.service" ] && return 1
+    return 0
+}}
+rtp2httpd_upgrade'''
+        r = self.run_shell(body)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        restarts = [line for line in self.log.read_text().splitlines() if line.startswith('restart ')]
+        self.assertEqual(restarts, [
+            'restart rtp2httpd_a.service',
+            'restart rtp2httpd_b.service',
+            'restart rtp2httpd_c.service',
+        ])
+        self.assertIn('❌ rtp2httpd_b.service 重启失败', r.stdout)
+        self.assertIn('（3.18.0 → 3.19.0）', r.stdout)
+        self.assertIn('1 个实例重启失败：rtp2httpd_b.service', r.stdout)
+        self.assertIn('已成功重启 2 个运行中的实例', r.stdout)
+        self.assertNotIn('✅ rtp2httpd 二进制已升级', r.stdout)
 
     def test_exact_update_metadata_and_isolation(self):
         peer = self.base / 'rtp2httpd_peer.conf'
