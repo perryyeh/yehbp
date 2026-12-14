@@ -48,6 +48,19 @@ class MosdnsScheduleTests(unittest.TestCase):
             "rule": (self.inst / "rule/geoip_cn.txt").read_bytes(),
         }
 
+    def config_log_file(self):
+        """Return the log.file value written into config.yaml (empty string when absent)."""
+        in_log = False
+        for line in (self.inst / "config.yaml").read_text().splitlines():
+            if line.rstrip() == "log:":
+                in_log = True
+                continue
+            if in_log and line and not line[0].isspace():
+                in_log = False
+            if in_log and line.strip().startswith("file:"):
+                return line.split("file:", 1)[1].strip().strip("\"'")
+        return ""
+
     def run_bash(self, script, stdin="", extra=None):
         env = dict(self.env)
         if extra:
@@ -68,11 +81,11 @@ class MosdnsScheduleTests(unittest.TestCase):
     def test_prompt_modes_clear_opposite_switches_and_keep_other_settings(self):
         before = self.preserved()
         cases = (
-            ("0\n0\n", "0", "0", "0", "0", "warn"),
-            ("1\n1\n", "1", "1", "1", "1", "info"),
-            ("0\n2\n", "0", "2", "0", "0", "warn"),
+            ("0\n0\n", "0", "0", "0", "0", "warn", ""),
+            ("1\n1\n", "1", "1", "1", "1", "info", "/dev/shm/mosdns.log"),
+            ("0\n2\n", "0", "2", "0", "0", "warn", ""),
         )
-        for stdin, rules, mode, candidates, promote, level in cases:
+        for stdin, rules, mode, candidates, promote, level, log_file in cases:
             with self.subTest(stdin=stdin):
                 (self.inst / "cron/cron.env").write_text(textwrap.dedent("""\
                     MOSDNS_SYNC_RULES_ENABLED=0
@@ -93,6 +106,13 @@ class MosdnsScheduleTests(unittest.TestCase):
                 self.assertIn(f"  level: {level}\n", config)
                 self.assertIn("  level: keep-me\n", config)
                 self.assertIn("  # keep-me\n", config)
+                self.assertIn("plugins:\n  level: keep-me\n", config)
+                self.assertEqual(self.config_log_file(), log_file)
+                if log_file:
+                    self.assertIn(f'  file: "{log_file}"\n', config)
+                    self.assertNotIn('file: ""', config)
+                else:
+                    self.assertNotIn("file:", config)
                 self.assertEqual(self.preserved(), before)
                 self.assertEqual((self.inst / "cron/sync.conf").read_text(),
                                  "geoip_cn.txt | yes | https://example.invalid/keep\n")
@@ -110,7 +130,9 @@ class MosdnsScheduleTests(unittest.TestCase):
         self.assertIn("MOSDNS_SYNC_CANDIDATES_ENABLED=0\n", text)
         self.assertIn("MOSDNS_PROMOTE_ENABLED=0\n", text)
         self.assertIn("MOSDNS_SYNC_RULES_ENABLED=0\n", text)
-        self.assertIn("  level: warn\n", (self.inst / "config.yaml").read_text())
+        config = (self.inst / "config.yaml").read_text()
+        self.assertIn("  level: warn\n", config)
+        self.assertNotIn("file:", config)
 
     def test_merge_appends_only_four_my_lines(self):
         upstream = self.root / "upstream.conf"
@@ -287,15 +309,98 @@ class MosdnsScheduleTests(unittest.TestCase):
         self.assertNotIn("规则设置已生效", result.stdout)
         self.assertNotIn("✅ 已更新规则计划。", result.stdout)
 
-    def test_existing_rules_restart_only_for_log_level_change(self):
-        cases = (("warn", 1, "true", True, True),
-                 ("info", 2, "true", True, True),
-                 ("info", 1, "true", False, True),
-                 ("warn", 2, "true", False, True),
-                 ("warn", 1, "false", True, False))
-        for level, mode, running, restarted, success in cases:
-            with self.subTest(level=level, mode=mode, running=running):
-                (self.inst / "config.yaml").write_text(f"log:\n  level: {level}\n")
+    def test_modes_0_and_2_remove_log_file_and_keep_other_log_keys(self):
+        for mode in ("0", "2"):
+            with self.subTest(mode=mode):
+                (self.inst / "config.yaml").write_text(textwrap.dedent("""\
+                    log:
+                      level: info
+                      file: "/dev/shm/mosdns.log"
+                      # keep-me
+                    plugins:
+                      level: keep-me
+                    """))
+                result = self.source(f'mosdns_apply_my_mode "{self.inst}" {mode}')
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertEqual((self.inst / "config.yaml").read_text(), textwrap.dedent("""\
+                    log:
+                      level: warn
+                      # keep-me
+                    plugins:
+                      level: keep-me
+                    """))
+                self.assertEqual(self.config_log_file(), "")
+
+    def test_mode_1_adds_and_keeps_log_file_with_info_level(self):
+        expected = textwrap.dedent("""\
+            log:
+              level: info
+              file: "/dev/shm/mosdns.log"
+              # keep-me
+            plugins:
+              level: keep-me
+            """)
+        (self.inst / "config.yaml").write_text(textwrap.dedent("""\
+            log:
+              level: warn
+              # keep-me
+            plugins:
+              level: keep-me
+            """))
+        for attempt in ("first", "second"):
+            with self.subTest(attempt=attempt):
+                result = self.source(f'mosdns_apply_my_mode "{self.inst}" 1')
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertEqual((self.inst / "config.yaml").read_text(), expected)
+                self.assertEqual(self.config_log_file(), "/dev/shm/mosdns.log")
+        (self.inst / "config.yaml").write_text(textwrap.dedent("""\
+            log:
+                file: "old.log"
+                level: warn
+            plugins:
+              level: keep-me
+            """))
+        result = self.source(f'mosdns_apply_my_mode "{self.inst}" 1')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual((self.inst / "config.yaml").read_text(), textwrap.dedent("""\
+            log:
+                file: "/dev/shm/mosdns.log"
+                level: info
+            plugins:
+              level: keep-me
+            """))
+
+    def test_get_log_file_reads_only_log_section_file(self):
+        (self.inst / "config.yaml").write_text(textwrap.dedent("""\
+            log:
+              level: info
+              file: "/dev/shm/mosdns.log"
+            plugins:
+              file: /plugins/should-not-match.log
+            """))
+        result = self.source(f'mosdns_get_log_file "{self.inst}/config.yaml"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "/dev/shm/mosdns.log")
+        (self.inst / "config.yaml").write_text("log:\n  level: warn\n")
+        result = self.source(f'mosdns_get_log_file "{self.inst}/config.yaml"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_existing_rules_restart_when_log_level_or_file_changes(self):
+        warn_no_file = "log:\n  level: warn\n"
+        info_with_file = 'log:\n  level: info\n  file: "/dev/shm/mosdns.log"\n'
+        warn_with_file = 'log:\n  level: warn\n  file: "/dev/shm/mosdns.log"\n'
+        cases = ((warn_no_file, "0\n0\n", "true", False, True),
+                 (warn_no_file, "0\n2\n", "true", False, True),
+                 (info_with_file, "1\n1\n", "true", False, True),
+                 (warn_no_file, "1\n1\n", "true", True, True),
+                 ("log:\n  level: info\n", "0\n1\n", "true", True, True),
+                 (warn_with_file, "0\n2\n", "true", True, True),
+                 (info_with_file, "1\n2\n", "true", True, True),
+                 (warn_no_file, "1\n1\n", "false", True, False))
+        for config, stdin, running, restarted, success in cases:
+            with self.subTest(config=config, stdin=stdin, running=running):
+                (self.inst / "config.yaml").write_text(config)
                 calls = self.root / "restart-calls"
                 calls.write_text("")
                 script = f'''
@@ -307,7 +412,7 @@ class MosdnsScheduleTests(unittest.TestCase):
                     }}
                     mosdns_configure_instance "{self.inst}" mosdns
                 '''
-                result = self.run_bash(script, f"1\n{mode}\n")
+                result = self.run_bash(script, stdin)
                 self.assertEqual(result.returncode == 0, success, result.stderr + result.stdout)
                 self.assertEqual("restart mosdns" in calls.read_text(), restarted)
                 self.assertEqual("✅ 已更新规则计划。" in result.stdout, success)
@@ -327,6 +432,8 @@ class MosdnsScheduleTests(unittest.TestCase):
         env = (self.inst / "cron/cron.env").read_text()
         self.assertIn("MOSDNS_SYNC_RULES_ENABLED=0\n", env)
         self.assertIn("MOSDNS_MY_MODE=1\n", env)
+        self.assertIn("  level: info\n", (self.inst / "config.yaml").read_text())
+        self.assertEqual(self.config_log_file(), "/dev/shm/mosdns.log")
 
     def test_installer_menu_points_at_schedule_asset(self):
         text = INSTALL.read_text()

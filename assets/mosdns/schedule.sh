@@ -115,16 +115,45 @@ mosdns_get_log_level() {
     ' "$file"
 }
 
+mosdns_get_log_file() {
+    local file="$1"
+    [ -f "$file" ] || return 1
+    awk '
+        /^log:[[:space:]]*(#.*)?$/ { in_log = 1; next }
+        in_log && /^[^[:space:]#]/ { in_log = 0 }
+        in_log && /^[[:space:]]+file:[[:space:]]*/ {
+            value = $2
+            gsub(/^["'"'"']|["'"'"']$/, "", value)
+            print value
+            found = 1
+            exit
+        }
+        END { if (!found) exit 0 }
+    ' "$file"
+}
+
+# mosdns_set_log_level <config> <info|warn> [log_file]
+# info 默认写入 /dev/shm/mosdns.log；warn 默认删除 log.file（仅输出到容器日志）。
 mosdns_set_log_level() {
-    local file="$1" level="$2" tmp
+    local file="$1" level="$2" log_file="${3-}" tmp
     [ -f "$file" ] || return 1
     case "$level" in
         info|warn) ;;
         *) return 1 ;;
     esac
+    if [ "$#" -lt 3 ]; then
+        case "$level" in
+            info) log_file="/dev/shm/mosdns.log" ;;
+            *) log_file="" ;;
+        esac
+    fi
+    case "$level" in
+        info) [ -n "$log_file" ] || return 1 ;;
+        *) log_file="" ;;
+    esac
     tmp="$(mktemp "$(dirname "$file")/.mosdns-log.XXXXXX")" || return 1
-    if ! awk -v level="$level" '
-        BEGIN { in_log = 0; done = 0 }
+    if ! awk -v level="$level" -v log_file="$log_file" '
+        BEGIN { in_log = 0; level_done = 0; file_done = 0 }
         /^log:[[:space:]]*(#.*)?$/ {
             in_log = 1
             print
@@ -133,15 +162,28 @@ mosdns_set_log_level() {
         in_log && /^[^[:space:]#]/ {
             in_log = 0
         }
-        in_log && !done && /^[[:space:]]+level:[[:space:]]*/ {
+        in_log && !level_done && /^[[:space:]]+level:[[:space:]]*/ {
             match($0, /^[[:space:]]+/)
             indent = substr($0, 1, RLENGTH)
             print indent "level: " level
-            done = 1
+            level_done = 1
+            if (log_file != "" && !file_done) {
+                print indent "file: \"" log_file "\""
+                file_done = 1
+            }
+            next
+        }
+        in_log && /^[[:space:]]+file:[[:space:]]*/ {
+            if (log_file != "" && !file_done) {
+                match($0, /^[[:space:]]+/)
+                indent = substr($0, 1, RLENGTH)
+                print indent "file: \"" log_file "\""
+                file_done = 1
+            }
             next
         }
         { print }
-        END { if (!done) exit 1 }
+        END { if (!level_done) exit 1 }
     ' "$file" > "$tmp"; then
         rm -f -- "$tmp"
         echo "❌ 未找到 mosdns 日志级别，取消修改" >&2
@@ -282,14 +324,16 @@ mosdns_apply_rule_choices() {
 }
 
 mosdns_configure_instance() {
-    local dir="$1" name="$2" old_level new_level running
+    local dir="$1" name="$2" old_level new_level old_file new_file running
     mosdns_read_rule_choices "$dir" || return 1
     old_level="$(mosdns_get_log_level "$dir/config.yaml")" || return 1
+    old_file="$(mosdns_get_log_file "$dir/config.yaml")" || return 1
     mosdns_update_cron_scripts "$dir" || return 1
     mosdns_apply_rule_choices "$dir" || return 1
     new_level="$(mosdns_get_log_level "$dir/config.yaml")" || return 1
+    new_file="$(mosdns_get_log_file "$dir/config.yaml")" || return 1
     mosdns_load_crontab "$name" || return 1
-    if [ "$old_level" != "$new_level" ]; then
+    if [ "$old_level" != "$new_level" ] || [ "$old_file" != "$new_file" ]; then
         if ! docker restart "$name" >/dev/null; then
             echo "❌ 规则配置已保存，但容器重启失败。" >&2
             return 1

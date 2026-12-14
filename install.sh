@@ -297,7 +297,7 @@ yehbp_sha256_file() {
 
 yehbp_expected_asset_sha256() {
     case "$1" in
-        assets/mosdns/schedule.sh) printf '%s\n' "f9fd884eb53a43de4514690d6653402e78334aa246d7faeec84b55c2b1e998d8" ;;
+        assets/mosdns/schedule.sh) printf '%s\n' "29543c741b0e8735536c1d8ed498fa41abab7cb68e289589d48a1577e72093d7" ;;
         assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
         assets/iptv/rtp2httpd.sh) printf '%s\n' "487e442f013178182b7c2b1569a76ae0763e895631bea1b52a7646a1befba33e" ;;
         assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
