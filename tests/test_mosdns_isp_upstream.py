@@ -128,7 +128,6 @@ DNS = '''plugins:
 '''
 CONFIG = '''log:
   level: warn
-  file: "/dev/shm/mosdns.log"
 
 api:
   http: "0.0.0.0:9091"
@@ -423,7 +422,6 @@ class IspUpstreamTests(unittest.TestCase):
                 # Isolate the exact domestic groups and all upstream definitions.
                 config = (self.root / 'config.yaml').read_text().split('  # 转发组 - 代理')[0]
                 config = config.replace('  - "./data.yaml"\n', '')
-                config = config.replace('/dev/shm/mosdns.log', str(self.root / 'mosdns.log'))
                 config = config.replace('0.0.0.0:9091', '127.0.0.1:0')
                 config += '  - tag: test_server\n    type: udp_server\n    args:\n      entry: forward_direct_group\n      listen: "127.0.0.1:0"\n'
                 (self.root / 'config.yaml').write_text(config)

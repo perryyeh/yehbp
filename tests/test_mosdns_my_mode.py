@@ -28,7 +28,7 @@ class MosdnsScheduleTests(unittest.TestCase):
             MOSDNS_PROMOTE_LOOKBACK_DAYS=7
             MOSDNS_PROMOTE_DIRECT_THRESHOLD=50
             """))
-        (self.inst / "config.yaml").write_text("log:\n  level: warn\n  file: \"/dev/shm/mosdns.log\"\nplugins:\n  level: keep-me\n")
+        (self.inst / "config.yaml").write_text("log:\n  level: warn\n  # keep-me\nplugins:\n  level: keep-me\n")
         (self.inst / "compose.yaml").write_text("services:\n  mosdns:\n    image: irinesistiana/mosdns:latest\n    networks:\n      macvlan:\n        ipv4_address: ${ipv4}\n")
         (self.inst / "dns.yaml").write_text("dns-sentinel\n")
         (self.inst / ".env").write_text("MACVLAN=test\nipv4=192.0.2.119\n")
@@ -80,7 +80,7 @@ class MosdnsScheduleTests(unittest.TestCase):
                     MOSDNS_PROMOTE_ENABLED=1
                     MOSDNS_PROMOTE_LOOKBACK_DAYS=7
                     """))
-                (self.inst / "config.yaml").write_text("log:\n  level: warn\n  file: \"/dev/shm/mosdns.log\"\nplugins:\n  level: keep-me\n")
+                (self.inst / "config.yaml").write_text("log:\n  level: warn\n  # keep-me\nplugins:\n  level: keep-me\n")
                 result = self.source(f'mosdns_read_rule_choices "{self.inst}" && mosdns_apply_rule_choices "{self.inst}"', stdin)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 env = (self.inst / "cron/cron.env").read_text()
@@ -92,7 +92,7 @@ class MosdnsScheduleTests(unittest.TestCase):
                 config = (self.inst / "config.yaml").read_text()
                 self.assertIn(f"  level: {level}\n", config)
                 self.assertIn("  level: keep-me\n", config)
-                self.assertIn('file: "/dev/shm/mosdns.log"', config)
+                self.assertIn("  # keep-me\n", config)
                 self.assertEqual(self.preserved(), before)
                 self.assertEqual((self.inst / "cron/sync.conf").read_text(),
                                  "geoip_cn.txt | yes | https://example.invalid/keep\n")
