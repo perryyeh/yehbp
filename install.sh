@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.13.05"
+APP_VERSION="2026.12.14.01"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -298,7 +298,7 @@ yehbp_sha256_file() {
 yehbp_expected_asset_sha256() {
     case "$1" in
         assets/mosdns/schedule.sh) printf '%s\n' "29543c741b0e8735536c1d8ed498fa41abab7cb68e289589d48a1577e72093d7" ;;
-        assets/mosdns/isp-upstream.sh) printf '%s\n' "c9e49271f43822722a8e718329f6ad5df7efb1f211501efa5bf0f1b1fe1147ea" ;;
+        assets/mosdns/isp-upstream.sh) printf '%s\n' "9cfa8ec2c6d7cd0bc4bba1a089c9b85283528cc4e61500b6c1151c2bde75caae" ;;
         assets/iptv/rtp2httpd.sh) printf '%s\n' "487e442f013178182b7c2b1569a76ae0763e895631bea1b52a7646a1befba33e" ;;
         assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
         assets/mihomo/native-subscription.sh) printf '%s\n' "12c18eaef37037c68ec282ffb17518b36fc1a1dc13c27058a7df02136f1b57fc" ;;
@@ -4298,7 +4298,7 @@ mosdns_prompt_isp_upstream() {
     read -r -p "是否添加运营商 DNS 作为国内优先上游？[y/N]: " enable_isp || return 1
     if [[ "$enable_isp" =~ ^[Yy]$ ]]; then
         yehbp_load_asset "assets/mosdns/isp-upstream.sh" "运营商 DNS 上游脚本" || return 1
-        echo "请输入实际运营商 IPv4 DNS，多个地址用空格分隔。"
+        echo "请输入实际运营商 IPv4 / IPv6 DNS，多个地址用空格分隔。"
         echo "请勿输入会转发回 AdGuard Home / mosdns 的路由器地址，以免形成循环。"
         while true; do
             read -r -p "运营商 DNS: " isp_input || return 1
@@ -4306,10 +4306,10 @@ mosdns_prompt_isp_upstream() {
             isp_valid=1
             [ "${#isp_upstreams[@]}" -gt 0 ] || isp_valid=0
             for ip in "${isp_upstreams[@]}"; do
-                mosdns_validate_isp_ipv4 "$ip" && [ "$ip" != 192.0.2.1 ] || isp_valid=0
+                mosdns_validate_isp_ip "$ip" || isp_valid=0
             done
             [ "$isp_valid" -eq 1 ] && break
-            echo "❌ 请至少输入一个有效 IPv4 DNS 地址"
+            echo "❌ 请至少输入一个有效 IPv4 / IPv6 DNS 地址"
         done
         mosdns_add_isp_upstream "$work_dir" "${isp_upstreams[@]}" || return 1
         echo "✅ 国内运营商优先，原阿里/腾讯同时待命；失败或超过 25 ms 时可采用备用结果"

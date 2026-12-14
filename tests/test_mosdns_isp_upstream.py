@@ -354,6 +354,26 @@ class IspUpstreamTests(unittest.TestCase):
         self.assertEqual(self.render('192.0.2.53').returncode, 0)
         self.assertEqual((self.root / 'dns.yaml').read_text(), DNS.replace('udp://192.0.2.1:53', 'udp://192.0.2.53:53'))
 
+    def test_single_and_mixed_ipv6_isp(self):
+        result = self.render('2001:db8::53')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'dns.yaml').read_text(),
+                         DNS.replace('udp://192.0.2.1:53', 'udp://[2001:db8::53]:53'))
+        self.assert_clean()
+
+        (self.root / 'dns.yaml').write_text(DNS)
+        (self.root / 'config.yaml').write_text(CONFIG)
+        result = self.render('192.0.2.53', '2001:db8::53', '2001:db8:1::')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = DNS.replace(
+            '        - addr: "udp://192.0.2.1:53"',
+            '        - addr: "udp://192.0.2.53:53"\n'
+            '        - addr: "udp://[2001:db8::53]:53"\n'
+            '        - addr: "udp://[2001:db8:1::]:53"',
+        )
+        self.assertEqual((self.root / 'dns.yaml').read_text(), expected)
+        self.assert_clean()
+
     def test_missing_or_invalid_isp_threshold_is_safe(self):
         old = '      secondary: forward_public_direct_group\n      threshold: 50\n'
         for replacement in ('      secondary: forward_public_direct_group\n',
@@ -377,7 +397,10 @@ class IspUpstreamTests(unittest.TestCase):
 
     def test_invalid_addresses_leave_files_untouched(self):
         for ip in ('999.1.1.1', '01.2.3.4', '1.2.3', 'dns.example', '1.1.1.1:53',
-                   '0.0.0.0', '192.0.2.1', '255.255.255.255', '1.1.1.1\nplugins:', '$(touch BAD)'):
+                   '0.0.0.0', '192.0.2.1', '255.255.255.255', '1.1.1.1\nplugins:', '$(touch BAD)',
+                   '::', '0:0:0:0:0:0:0:0', '2001:db8:::1', '2001:db8::1::2', ':2001:db8::1',
+                   '2001:db8::1:', '[2001:db8::1]', '2001:db8::1%eth0', '2001:db8::gggg',
+                   '1:2:3:4:5:6:7:8:9', '1:2:3:4:5:6:7', '1:2:3:4:5:6:7::8'):
             result = self.render(ip)
             self.assertNotEqual(result.returncode, 0, ip)
             self.assertEqual((self.root / 'dns.yaml').read_text(), DNS)
@@ -458,9 +481,10 @@ mosdns_prompt_isp_upstream "$WORK_DIR"
         self.assert_clean()
 
     def test_yes_retries_empty_and_invalid(self):
-        result = self.run_option('y\n\n999.1.1.1\n192.0.2.53 198.51.100.53\n')
+        result = self.run_option('y\n\n999.1.1.1\n2001:db8:::1\n192.0.2.53 2001:db8::53\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('      - exec: $forward_isp_direct_group', (self.root / 'config.yaml').read_text())
+        self.assertIn('        - addr: "udp://[2001:db8::53]:53"', (self.root / 'dns.yaml').read_text())
         self.assertIn('超过 25 ms', result.stdout)
         self.assert_clean()
 
