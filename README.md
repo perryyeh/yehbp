@@ -373,12 +373,8 @@ ip -6 route get <当前 DNS 返回的 Fake IPv6>
 
 不同 NAS / Linux 发行版自带命令差异较大，安装前建议先确认基础依赖和 Docker Compose 是否可用。若 Debian/类 Debian NAS 的 APT 被与 YehBP 无关的残缺软件包阻塞，YehBP 会在常规安装失败后：为 `jq` 下载并校验官方独立二进制、为 `ipcalc` 仅下载并安装该单独 `.deb`；不会执行 `apt --fix-broken install`。
 
-- https://github.com/perryyeh/librespeed
 - https://github.com/perryyeh/adguardhome
 - https://github.com/perryyeh/mosdns
-- https://github.com/perryyeh/mihomo
-- https://github.com/perryyeh/ddnsgo
-- https://github.com/perryyeh/lucky
 
 ## 🧪 开发测试
 

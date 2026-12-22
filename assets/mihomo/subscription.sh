@@ -81,14 +81,14 @@ mihomo_subscription_remove_legacy_timer() {
 # YehBP subscription operation refreshes it from the canonical source so the
 # menu logic and updater protocol cannot drift out of sync.
 mihomo_subscription_install_script() {
-  local script tmp
+  local script tmp asset_path=""
   script="$MIHOMO_SUBSCRIPTION_DIR/subscription.sh"
   tmp="$(mktemp "$MIHOMO_SUBSCRIPTION_DIR/.subscription.XXXXXX")" || return 1
-  if ! yehbp_curl --connect-timeout 10 --max-time 60 -fsSL \
-      "https://raw.githubusercontent.com/perryyeh/mihomo/main/subscription.sh" -o "$tmp" || \
+  if ! yehbp_checked_asset_path "assets/mihomo/template/subscription.sh" "$tmp" asset_path || \
+     { [ "$asset_path" != "$tmp" ] && ! cp -f -- "$asset_path" "$tmp"; } || \
      ! sh -n "$tmp"; then
     rm -f "$tmp"
-    echo "❌ 无法下载或校验 Mihomo subscription.sh。"
+    echo "❌ 无法获取或校验 Mihomo subscription.sh。"
     return 1
   fi
   chmod 0700 "$tmp" && mv "$tmp" "$script"
@@ -98,18 +98,18 @@ mihomo_subscription_install_script() {
 # lets existing instances migrate away from obsolete startup hooks without
 # touching their Compose, config.yaml, network, or subscription settings.
 mihomo_subscription_install_scheduler() {
-  local scheduler tmp
+  local scheduler tmp asset_path=""
   scheduler="$MIHOMO_SUBSCRIPTION_DIR/entrypoint.d/30-subscription-schedule.sh"
   [ -d "$MIHOMO_SUBSCRIPTION_DIR/entrypoint.d" ] || {
     echo "❌ 未找到 Mihomo entrypoint.d，无法刷新订阅调度器。"
     return 1
   }
   tmp="$(mktemp "$MIHOMO_SUBSCRIPTION_DIR/entrypoint.d/.30-subscription-schedule.XXXXXX")" || return 1
-  if ! yehbp_curl --connect-timeout 10 --max-time 60 -fsSL \
-      "https://raw.githubusercontent.com/perryyeh/mihomo/main/entrypoint.d/30-subscription-schedule.sh" -o "$tmp" || \
+  if ! yehbp_checked_asset_path "assets/mihomo/template/entrypoint.d/30-subscription-schedule.sh" "$tmp" asset_path || \
+     { [ "$asset_path" != "$tmp" ] && ! cp -f -- "$asset_path" "$tmp"; } || \
      ! sh -n "$tmp"; then
     rm -f "$tmp"
-    echo "❌ 无法下载或校验 Mihomo 订阅调度器。"
+    echo "❌ 无法获取或校验 Mihomo 订阅调度器。"
     return 1
   fi
   chmod 0755 "$tmp" && mv "$tmp" "$scheduler" || return 1
@@ -192,7 +192,7 @@ PY
 # Refresh the selected one on every template-based operation so YehBP never
 # carries a second, potentially stale copy.
 mihomo_subscription_install_replace_template() {
-  local replace template tmp
+  local replace template rel tmp asset_path=""
   case "$MIHOMO_SUBSCRIPTION_MODE" in
     macvlan)
       replace="$MIHOMO_SUBSCRIPTION_DIR/subscription.macvlan.yaml"
@@ -207,11 +207,12 @@ mihomo_subscription_install_replace_template() {
       return 1
       ;;
   esac
+  rel="assets/mihomo/template/${template}"
   tmp="$(mktemp "$MIHOMO_SUBSCRIPTION_DIR/.config.replace.XXXXXX")" || return 1
-  if ! yehbp_curl --connect-timeout 10 --max-time 60 -fsSL \
-      "https://raw.githubusercontent.com/perryyeh/mihomo/main/$template" -o "$tmp"; then
+  if ! yehbp_checked_asset_path "$rel" "$tmp" asset_path || \
+     { [ "$asset_path" != "$tmp" ] && ! cp -f -- "$asset_path" "$tmp"; }; then
     rm -f "$tmp"
-    echo "❌ 无法下载 $MIHOMO_SUBSCRIPTION_MODE 订阅覆盖模板；请重试。"
+    echo "❌ 无法获取 $MIHOMO_SUBSCRIPTION_MODE 订阅覆盖模板；请重试。"
     return 1
   fi
   if ! mihomo_subscription_validate_replace_template "$tmp"; then
@@ -306,10 +307,11 @@ mihomo_subscription_enable_runtime() {
   scheduler="$stage/30-subscription-schedule.sh"
   cp "$compose_file" "$compose_backup" || { rm -rf "$stage"; rm -f "$compose_backup" "$compose_candidate"; return 1; }
 
-  if ! yehbp_curl --connect-timeout 10 --max-time 60 -fsSL \
-      "https://raw.githubusercontent.com/perryyeh/mihomo/main/entrypoint.sh" -o "$entrypoint" || \
-     ! yehbp_curl --connect-timeout 10 --max-time 60 -fsSL \
-      "https://raw.githubusercontent.com/perryyeh/mihomo/main/entrypoint.d/30-subscription-schedule.sh" -o "$scheduler" || \
+  local entrypoint_src="" scheduler_src=""
+  if ! yehbp_checked_asset_path "assets/mihomo/template/entrypoint.sh" "$entrypoint" entrypoint_src || \
+     { [ "$entrypoint_src" != "$entrypoint" ] && ! cp -f -- "$entrypoint_src" "$entrypoint"; } || \
+     ! yehbp_checked_asset_path "assets/mihomo/template/entrypoint.d/30-subscription-schedule.sh" "$scheduler" scheduler_src || \
+     { [ "$scheduler_src" != "$scheduler" ] && ! cp -f -- "$scheduler_src" "$scheduler"; } || \
      ! sh -n "$entrypoint" || ! sh -n "$scheduler"; then
     echo "❌ 自动更新运行时下载或校验失败，未修改该实例。"
     rm -rf "$stage"

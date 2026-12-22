@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.14.01"
+APP_VERSION="2026.12.23.01"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -300,11 +300,32 @@ yehbp_expected_asset_sha256() {
         assets/mosdns/schedule.sh) printf '%s\n' "29543c741b0e8735536c1d8ed498fa41abab7cb68e289589d48a1577e72093d7" ;;
         assets/mosdns/isp-upstream.sh) printf '%s\n' "9cfa8ec2c6d7cd0bc4bba1a089c9b85283528cc4e61500b6c1151c2bde75caae" ;;
         assets/iptv/rtp2httpd.sh) printf '%s\n' "487e442f013178182b7c2b1569a76ae0763e895631bea1b52a7646a1befba33e" ;;
-        assets/mihomo/subscription.sh) printf '%s\n' "06acfec3258fbe941f5a031c2e8329ed5bce16a7d4a530350e22e92248ad4047" ;;
+        assets/mihomo/subscription.sh) printf '%s\n' "ca4268a3e4f9bf6aac819cca5d61783f98d90019d416eb51500a5d1302467f35" ;;
         assets/mihomo/native-subscription.sh) printf '%s\n' "12c18eaef37037c68ec282ffb17518b36fc1a1dc13c27058a7df02136f1b57fc" ;;
         assets/docker-image-proxy/pull.py) printf '%s\n' "25379117c1b90de3a3321167c0fcfc03ab44984aa2e55e9efd9d4f6037d95d63" ;;
         assets/openwrt/macvlan-bridge.init) printf '%s\n' "370d0892ddf7dd137c24d748e78c18c71d2b858db96d3368324037cca284d12e" ;;
         assets/openwrt/99-macvlan-bridge) printf '%s\n' "bc99d00469f4d0572d710b540ebfe2a9f26f30196907179b528b35cef0a2beb3" ;;
+        assets/librespeed/compose.yaml) printf '%s\n' "6b904033ed52c3fcdf7200d75af0cc8682010d5eafb2b9178e12e65430454b41" ;;
+        assets/librespeed/.env.example) printf '%s\n' "0acefa599cbd2a1c353075dc997f8ca57091d108d4f319d8ee891fc0fefb92e4" ;;
+        assets/ddnsgo/compose.host.yaml) printf '%s\n' "74514fc08dc43d3eaff2be7557c4a4189bbce7c759c5092b01eedf8f4d0a2914" ;;
+        assets/ddnsgo/compose.macvlan.yaml) printf '%s\n' "aa3ff4bd679d7613d18113a9ec2cd43e33db5f29b105f0c481e10cbff7293959" ;;
+        assets/ddnsgo/.env.example) printf '%s\n' "c696cc1a8241a320e7a1f9d83d6e88328c22953e31ecf472f908adef280be362" ;;
+        assets/lucky/compose.host.yaml) printf '%s\n' "453ec3b4c3498303003d39a37314cac014f52deab08177b796f8a702295bf9f7" ;;
+        assets/lucky/compose.macvlan.yaml) printf '%s\n' "56a1a46ff9e2d88fb462b764c3e66ba1539287b5567b0ead4def93e6fb3cf064" ;;
+        assets/lucky/.env.example) printf '%s\n' "572c09674f4491de21c9906b02a38f0925878da83c49d5cb430ea6e592ad9cee" ;;
+        assets/mihomo/template/.env.example) printf '%s\n' "29ebfe7d7494a280e7fe3b66242646165f46d477a8e0a5dc9c82fcccf97a0ac2" ;;
+        assets/mihomo/template/compose.host.yaml) printf '%s\n' "c98333cca25317b7ed014f83e757ff2eb9c8d756df3cf7e38f589b2d15d53f77" ;;
+        assets/mihomo/template/compose.macvlan.yaml) printf '%s\n' "6afc2d3e534228aadaa96178f7806f6a487596c326516f04b63b32bebfe8514b" ;;
+        assets/mihomo/template/config.host.yaml) printf '%s\n' "ff7491daf62f1eb729568dca2b9785b295df2957812bc55434ef3c94ac10e425" ;;
+        assets/mihomo/template/config.macvlan.yaml) printf '%s\n' "7aac9c8dfe90a1fe9027648f7c00ae566d3c2e3de65c49b69f321562b9b2abfa" ;;
+        assets/mihomo/template/entrypoint.sh) printf '%s\n' "d0d977282d46b6174fcc38004f8f189b297dda86097e6d010d439d52e5741757" ;;
+        assets/mihomo/template/entrypoint.d/10-network-policy.sh) printf '%s\n' "481732b31d0b83647ef707358b7a1c8433cfe4e7bb997818abe25f5c4a3a839c" ;;
+        assets/mihomo/template/entrypoint.d/30-subscription-schedule.sh) printf '%s\n' "aff4072794ca20bd8b51a547d83dbb1137f8d5e064bbcf861ce50b1547959586" ;;
+        assets/mihomo/template/server.crt) printf '%s\n' "b54cb5ef3994c205450ecc2c296e6f815cdce8c37a8256e163a232057e086d99" ;;
+        assets/mihomo/template/server.key) printf '%s\n' "b5af36f5da76bbb80231c2b1bafb36068db0d9479a36704c6de574c1d45b1e58" ;;
+        assets/mihomo/template/subscription.host.yaml) printf '%s\n' "95195f486d47dd8c859161716e0e0af151f4a2e67b5d55ec82025fd86131c774" ;;
+        assets/mihomo/template/subscription.macvlan.yaml) printf '%s\n' "dafb278639a32e22b76d5f47db22984a65ca3262a4363daaace2f347771ab880" ;;
+        assets/mihomo/template/subscription.sh) printf '%s\n' "79328c72ae414e4241145698b8da0f36dfc5ff613c5c268507fbbed66e849f61" ;;
         *) return 1 ;;
     esac
 }
@@ -2029,12 +2050,130 @@ repo_extract_archive() {
   tar -xzf "$archive" -C "$extract_dir" || return 1
 }
 
+yehbp_app_asset_files() {
+  case "$1" in
+    librespeed)
+      printf '%s\n' compose.yaml .env.example
+      ;;
+    ddnsgo|lucky)
+      printf '%s\n' compose.host.yaml compose.macvlan.yaml .env.example
+      ;;
+    mihomo/template)
+      printf '%s\n' \
+        .env.example \
+        compose.host.yaml \
+        compose.macvlan.yaml \
+        config.host.yaml \
+        config.macvlan.yaml \
+        entrypoint.sh \
+        entrypoint.d/10-network-policy.sh \
+        entrypoint.d/30-subscription-schedule.sh \
+        server.crt \
+        server.key \
+        subscription.host.yaml \
+        subscription.macvlan.yaml \
+        subscription.sh
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+yehbp_app_asset_mode() {
+  case "$1" in
+    *.sh) printf '%s\n' 0755 ;;
+    server.key) printf '%s\n' 0600 ;;
+    *) printf '%s\n' 0644 ;;
+  esac
+}
+
+repo_stage_yehbp_assets() {
+  local name="$1"
+  local base="$2"
+  local subdir="$3"
+  local dir_name="$4"
+  local ts; ts="$(date +%Y%m%d-%H%M%S)"
+  local file rel tmp=""
+  local -a files=()
+
+  TARGET_DIR="${base%/}/${dir_name}"
+  WORK_DIR=""
+  NEED_SWITCH=0
+  NEXT_DIR=""
+  BAK_DIR=""
+
+  while IFS= read -r file; do
+    [ -n "$file" ] && files+=("$file")
+  done < <(yehbp_app_asset_files "$subdir")
+
+  if [ "${#files[@]}" -eq 0 ]; then
+    echo "❌ [$name] 未知内置资产目录：$subdir"
+    return 1
+  fi
+
+  tmp="${base%/}/${dir_name}.tmp-${ts}"
+  rm -rf "$tmp" 2>/dev/null || true
+  mkdir -p "$tmp" || return 1
+
+  if [ -d "$TARGET_DIR" ]; then
+    echo "🔄 [$name] 检测到现有目录：${TARGET_DIR}（使用内置模板部署 next）"
+    NEXT_DIR="${base%/}/${dir_name}.next-${ts}"
+    BAK_DIR="${base%/}/${dir_name}.bak-${ts}"
+    rm -rf "$NEXT_DIR" 2>/dev/null || true
+  else
+    echo "⬇️ [$name] 首次部署，使用内置模板初始化目录：${TARGET_DIR}"
+  fi
+
+  local mode
+  for file in "${files[@]}"; do
+    rel="assets/${subdir}/${file}"
+    mode="$(yehbp_app_asset_mode "$file")"
+    if ! mkdir -p "$(dirname -- "$tmp/${file}")" || \
+       ! yehbp_install_checked_asset "$rel" "$tmp/${file}" "$mode"; then
+      rm -rf "$tmp" 2>/dev/null || true
+      [ -n "$NEXT_DIR" ] && rm -rf "$NEXT_DIR" 2>/dev/null || true
+      echo "❌ [$name] 内置模板获取失败（${rel}），保留现状避免断服"
+      return 1
+    fi
+  done
+
+  if [ -d "$TARGET_DIR" ]; then
+    if mv "$tmp" "$NEXT_DIR"; then
+      WORK_DIR="$NEXT_DIR"
+      NEED_SWITCH=1
+      echo "✅ [$name] next 目录已准备：$NEXT_DIR"
+      return 0
+    fi
+    rm -rf "$tmp" "$NEXT_DIR" 2>/dev/null || true
+    echo "❌ [$name] 准备 next 目录失败，保留现状避免断服"
+    return 1
+  fi
+
+  if mv "$tmp" "$TARGET_DIR"; then
+    WORK_DIR="$TARGET_DIR"
+    NEED_SWITCH=0
+    return 0
+  fi
+
+  rm -rf "$tmp" 2>/dev/null || true
+  echo "❌ [$name] 初始化目标目录失败：$TARGET_DIR"
+  return 1
+}
+
 # 仓库更新
 repo_stage_update() {
   local name="$1"
   local base="$2"
   local repo_url="$3"
   local dir_name="$4"
+
+  case "$repo_url" in
+    yehbp-assets://*)
+      repo_stage_yehbp_assets "$name" "$base" "${repo_url#yehbp-assets://}" "$dir_name"
+      return $?
+      ;;
+  esac
 
   local ts; ts="$(date +%Y%m%d-%H%M%S)"
 
@@ -3950,7 +4089,7 @@ install_librespeed() {
     local APP_ID="librespeed"
     local APP_TITLE="LibreSpeed"
     local APP_BANNER="🔧 安装 LibreSpeed（需要选择 macvlan 网络）"
-    local APP_REPO_URL="https://github.com/perryyeh/librespeed.git"
+    local APP_REPO_URL="yehbp-assets://librespeed"
     local APP_NETWORK_MODES="macvlan"
     local APP_OCTET_PROMPT="请输入 LibreSpeed IPv4 最后一段（1-254，回车默认 111）: "
     local APP_OCTET_DEFAULT="111"
@@ -4594,6 +4733,72 @@ mihomo_prepare_files() {
     fi
 
     install_mihomo_external_ui "$WORK_DIR/$mihomo_config_template" || return 1
+    install_mihomo_geodata "$WORK_DIR/$mihomo_config_template" || return 1
+}
+
+read_mihomo_geox_url() {
+    local file="$1" key="$2" value
+    value="$(awk -v key="$key" '
+        /^geox-url:[[:space:]]*(#.*)?$/ { in_block = 1; next }
+        in_block && /^[^[:space:]#]/ { in_block = 0 }
+        in_block && $0 ~ "^[[:space:]]+" key ":[[:space:]]*" {
+            sub("^[[:space:]]+" key ":[[:space:]]*", "")
+            sub(/[[:space:]]+#.*$/, "")
+            sub(/[[:space:]]+$/, "")
+            print
+            exit
+        }
+    ' "$file")"
+    value="${value%\"}"
+    value="${value#\"}"
+    value="${value%'''}"
+    value="${value#'''}"
+    [ -n "$value" ] || return 1
+    printf '%s\n' "$value"
+}
+
+install_mihomo_geodata() {
+    local config_template="$1"
+    local entry key filename url target tmp_file attempt ok
+
+    for entry in "geoip:geoip.dat" "geosite:geosite.dat" "mmdb:country.mmdb"; do
+        key="${entry%%:*}"
+        filename="${entry#*:}"
+        url="$(read_mihomo_geox_url "$config_template" "$key")" || continue
+        target="$WORK_DIR/$filename"
+
+        if [ -s "$target" ]; then
+            continue
+        fi
+        if [ -n "${TARGET_DIR:-}" ] && [ "$TARGET_DIR" != "$WORK_DIR" ] && [ -s "$TARGET_DIR/$filename" ]; then
+            if cp -a "$TARGET_DIR/$filename" "$target"; then
+                echo "ℹ️ 复用已有 Mihomo 数据库：${filename}"
+                continue
+            fi
+        fi
+
+        require_curl_for_configured_proxy || return 1
+        tmp_file="$(mktemp "$WORK_DIR/.${filename}.XXXXXX")" || return 1
+        echo "⬇️ 正在下载 Mihomo 数据库：${filename}…"
+        ok=0
+        for attempt in 1 2 3; do
+            if yehbp_curl --connect-timeout 15 --max-time 180 --fail --location --silent --show-error "$url" -o "$tmp_file" && [ -s "$tmp_file" ]; then
+                ok=1
+                break
+            fi
+            [ "$attempt" -lt 3 ] && sleep "$attempt"
+        done
+        if [ "$ok" -ne 1 ]; then
+            rm -f -- "$tmp_file"
+            echo "❌ Mihomo 数据库下载失败（${filename}），取消安装。"
+            return 1
+        fi
+        if ! chmod 0644 "$tmp_file" || ! mv -f -- "$tmp_file" "$target"; then
+            rm -f -- "$tmp_file"
+            echo "❌ Mihomo 数据库写入失败（${filename}）。"
+            return 1
+        fi
+    done
 }
 
 mihomo_after_rename() {
@@ -4646,7 +4851,7 @@ install_mihomo() {
     local APP_ID="mihomo"
     local APP_TITLE="mihomo"
     local APP_BANNER="🔧 安装 mihomo"
-    local APP_REPO_URL="https://github.com/perryyeh/mihomo.git"
+    local APP_REPO_URL="yehbp-assets://mihomo/template"
     local APP_NETWORK_MODES="host_macvlan"
     local APP_DEFAULT_NETWORK_MODE="macvlan"
     local APP_HOST_DESC="使用宿主机网络，适合在外回家"
@@ -4706,7 +4911,7 @@ install_ddnsgo() {
     local APP_ID="ddnsgo"
     local APP_TITLE="ddns-go"
     local APP_BANNER="🔧 安装 ddns-go"
-    local APP_REPO_URL="https://github.com/perryyeh/ddnsgo.git"
+    local APP_REPO_URL="yehbp-assets://ddnsgo"
     local APP_NETWORK_MODES="host_macvlan"
     local APP_DEFAULT_NETWORK_MODE="host"
     local APP_HOST_DESC="使用宿主机网络，适合有 IPv4 + IPv6 的环境"
@@ -4760,7 +4965,7 @@ install_lucky() {
     local APP_ID="lucky"
     local APP_TITLE="Lucky"
     local APP_BANNER="🔧 安装 Lucky"
-    local APP_REPO_URL="https://github.com/perryyeh/lucky.git"
+    local APP_REPO_URL="yehbp-assets://lucky"
     local APP_NETWORK_MODES="host_macvlan"
     local APP_DEFAULT_NETWORK_MODE="host"
     local APP_HOST_DESC="使用宿主机网络，适合有 IPv4 + IPv6 的环境"

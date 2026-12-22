@@ -1,0 +1,9 @@
+services:
+  ddns-go:
+    image: jeessy/ddns-go:latest
+    container_name: ddnsgo
+    hostname: ddnsgo
+    network_mode: host
+    restart: always
+    volumes:
+      - ./:/root

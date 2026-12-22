@@ -1,0 +1,16 @@
+services:
+  mihomo:
+    image: metacubex/mihomo:latest
+    entrypoint: ["/root/.config/mihomo/entrypoint.sh"]
+    container_name: mihomo
+    hostname: mihomo
+    network_mode: host
+    restart: always
+    cap_add:
+      - NET_ADMIN
+    environment:
+      TZ: Asia/Singapore
+    volumes:
+      - ./:/root/.config/mihomo
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
