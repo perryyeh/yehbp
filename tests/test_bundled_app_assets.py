@@ -369,6 +369,193 @@ mihomo_subscription_enable_runtime <<< "y"
                 )
                 self.assertNotEqual(r.returncode, 0, f'{label} should be rejected')
 
+    def test_mihomo_template_restore_uses_host_backup_and_falls_back_cleanly(self):
+        with tempfile.TemporaryDirectory() as box:
+            app_dir = Path(box) / 'mihomo'
+            app_dir.mkdir()
+            sub_script = app_dir / 'subscription.sh'
+            sub_script.write_bytes((REPO / 'assets/mihomo/template/subscription.sh').read_bytes())
+            sub_script.chmod(0o755)
+            fake_mihomo = Path(box) / 'fake-mihomo'
+            fake_mihomo.write_text('#!/bin/sh\nexit 0\n')
+            fake_mihomo.chmod(0o755)
+
+            (app_dir / 'config.yaml').write_text('mode: rule\n')
+            (app_dir / 'config.host.backup.yaml').write_text('mode: direct\n# host backup\n')
+            (app_dir / 'config.macvlan.backup.yaml').write_text('mode: rule\n# macvlan backup\n')
+            (app_dir / 'subscription.conf').write_text(
+                'URL=https://example.com/sub.yaml\nTEMPLATE_MODE=host\nAPPLY_TEMPLATE=1\n'
+            )
+
+            env = dict(os.environ, MIHOMO_BIN=str(fake_mihomo), MIHOMO_SUPERVISOR_BOOT='1')
+            r = subprocess.run(
+                ['sh', str(sub_script), '--restore'],
+                capture_output=True,
+                text=True,
+                cwd=app_dir,
+                env=env,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual((app_dir / 'config.yaml').read_text(), 'mode: direct\n# host backup\n')
+
+            # Without subscription.conf, host-only backup should still be discovered
+            (app_dir / 'subscription.conf').unlink()
+            (app_dir / 'config.macvlan.backup.yaml').unlink()
+            (app_dir / 'config.yaml').write_text('mode: global\n')
+            r2 = subprocess.run(
+                ['sh', str(sub_script), '--restore'],
+                capture_output=True,
+                text=True,
+                cwd=app_dir,
+                env=env,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertEqual((app_dir / 'config.yaml').read_text(), 'mode: direct\n# host backup\n')
+
+    def test_mihomo_template_raw_mode_preserves_bytes_and_skips_tls_rewrite(self):
+        with tempfile.TemporaryDirectory() as box:
+            app_dir = Path(box) / 'mihomo'
+            app_dir.mkdir()
+            sub_script = app_dir / 'subscription.sh'
+            sub_script.write_bytes((REPO / 'assets/mihomo/template/subscription.sh').read_bytes())
+            sub_script.chmod(0o755)
+
+            raw_sub = (
+                '# keep this comment and exact formatting\n'
+                'mode: rule\n'
+                'listeners:\n'
+                '  - name: tls-in\n'
+                '    certificate: /custom/path/keep.crt\n'
+                '    private-key: /custom/path/keep.key\n'
+            )
+            fake_bin = Path(box) / 'bin'
+            fake_bin.mkdir()
+            fake_curl = fake_bin / 'curl'
+            fake_curl.write_text(
+                '#!/bin/sh\n'
+                'out=""\n'
+                'while [ "$#" -gt 0 ]; do\n'
+                '  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi\n'
+                'done\n'
+                f'cat <<\'RAW\' >"$out"\n{raw_sub}RAW\n'
+            )
+            fake_curl.chmod(0o755)
+            fake_mihomo = fake_bin / 'fake-mihomo'
+            fake_mihomo.write_text('#!/bin/sh\nexit 0\n')
+            fake_mihomo.chmod(0o755)
+
+            (app_dir / 'config.yaml').write_text('mode: direct\n')
+            (app_dir / 'subscription.conf').write_text(
+                'URL=https://example.com/sub.yaml\nTEMPLATE_MODE=macvlan\nAPPLY_TEMPLATE=0\n'
+            )
+
+            env = dict(
+                os.environ,
+                PATH=f'{fake_bin}:{os.environ.get("PATH", "")}',
+                MIHOMO_BIN=str(fake_mihomo),
+                MIHOMO_SUPERVISOR_BOOT='1',
+            )
+            r = subprocess.run(
+                ['sh', str(sub_script), '--once'],
+                capture_output=True,
+                text=True,
+                cwd=app_dir,
+                env=env,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual((app_dir / 'config.yaml').read_text(), raw_sub)
+
+    def test_mihomo_template_tls_validation_sees_staged_cert_and_rolls_back_on_config_failure(self):
+        with tempfile.TemporaryDirectory() as box:
+            app_dir = Path(box) / 'mihomo'
+            app_dir.mkdir()
+            sub_script = app_dir / 'subscription.sh'
+            sub_script.write_bytes((REPO / 'assets/mihomo/template/subscription.sh').read_bytes())
+            sub_script.chmod(0o755)
+
+            # Create a real self-signed cert/key pair in stage source using bundled template cert/key
+            new_crt = (REPO / 'assets/mihomo/template/server.crt').read_bytes()
+            new_key = (REPO / 'assets/mihomo/template/server.key').read_bytes()
+            (app_dir / 'config.yaml').write_text('mode: direct\n')
+            (app_dir / 'existing.crt').write_text('OLD-CERT\n')
+            (app_dir / 'geoip.dat').write_text('geoip-data\n')
+
+            stage_dir = app_dir / '.stage'
+            stage_dir.mkdir()
+            (stage_dir / 'existing.crt').write_bytes(new_crt)
+            (stage_dir / 'brandnew.key').write_bytes(new_key)
+
+            candidate = app_dir / '.cand.yaml'
+            candidate.write_text('mode: rule\n')
+
+            # Fake mihomo verifies that -d validate_dir sees staged cert/key and existing geoip.dat
+            fake_mihomo = Path(box) / 'fake-mihomo'
+            fake_mihomo.write_text(
+                '#!/bin/sh\n'
+                'd=""\n'
+                'while [ "$#" -gt 0 ]; do\n'
+                '  if [ "$1" = "-d" ]; then d="$2"; shift 2; else shift; fi\n'
+                'done\n'
+                '[ -n "$d" ] && [ -f "$d/geoip.dat" ] && [ -f "$d/brandnew.key" ] || exit 2\n'
+                'grep -q "BEGIN CERTIFICATE" "$d/existing.crt" || exit 3\n'
+                'exit 0\n'
+            )
+            fake_mihomo.chmod(0o755)
+
+            # Extract functions up to LOCK_HELD=1? Source helper definitions via sed before main execution
+            helper_script = Path(box) / 'helpers.sh'
+            lines = sub_script.read_text().splitlines()
+            cut = next(i for i, l in enumerate(lines) if l.startswith('if ! mkdir "$LOCK_DIR"'))
+            helper_script.write_text('\n'.join(lines[:cut]) + '\n')
+
+            # 1) Verify validate_candidate sees staged TLS files + app_dir geodata
+            r_val = subprocess.run(
+                [
+                    'sh', '-c',
+                    f'set -eu; . "{helper_script}"; APP_DIR="{app_dir}"; CONFIG="$APP_DIR/config.yaml"; '
+                    f'PREVIOUS="$APP_DIR/config.previous.yaml"; MIHOMO_BIN="{fake_mihomo}"; '
+                    f'TLS_ASSETS_READY=1; TLS_STAGE_DIR="{stage_dir}"; '
+                    f'validate_candidate "{candidate}"',
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_val.returncode, 0, r_val.stdout + r_val.stderr)
+
+            # 2) Verify rollback when config.yaml mv fails after TLS files were moved
+            fake_bin = Path(box) / 'bin'
+            fake_bin.mkdir()
+            real_mv = subprocess.check_output(['which', 'mv'], text=True).strip()
+            fake_mv = fake_bin / 'mv'
+            fake_mv.write_text(
+                '#!/bin/sh\n'
+                'for a in "$@"; do\n'
+                '  case "$a" in */config.yaml) exit 1 ;; esac\n'
+                'done\n'
+                f'exec "{real_mv}" "$@"\n'
+            )
+            fake_mv.chmod(0o755)
+
+            env = dict(os.environ, PATH=f'{fake_bin}:{os.environ.get("PATH", "")}')
+            r_pub = subprocess.run(
+                [
+                    'sh', '-c',
+                    f'set -eu; . "{helper_script}"; APP_DIR="{app_dir}"; CONFIG="$APP_DIR/config.yaml"; '
+                    f'PREVIOUS="$APP_DIR/config.previous.yaml"; LOG_FILE="$APP_DIR/subscription.log"; '
+                    f'MIHOMO_BIN="{fake_mihomo}"; MIHOMO_SUPERVISOR_BOOT=1; '
+                    f'TLS_ASSETS_READY=1; TLS_STAGE_DIR="{stage_dir}"; '
+                    f'validate_and_publish "{candidate}"',
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertNotEqual(r_pub.returncode, 0)
+            # existing.crt must be restored to OLD-CERT, brandnew.key must be removed, config.yaml untouched
+            self.assertEqual((app_dir / 'existing.crt').read_text(), 'OLD-CERT\n')
+            self.assertFalse((app_dir / 'brandnew.key').exists())
+            self.assertEqual((app_dir / 'config.yaml').read_text(), 'mode: direct\n')
+
 
 if __name__ == '__main__':
     unittest.main()

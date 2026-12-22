@@ -19,7 +19,10 @@ RELOAD_DONE="$APP_DIR/.subscription.reload.done"
 MODE="${1:---once}"
 TLS_CONFIGURED=0
 TLS_ASSETS_READY=0
+MIHOMO_BIN="${MIHOMO_BIN:-/mihomo}"
 TLS_STAGE_DIR=""
+TLS_BACKUP_DIR=""
+VALIDATE_DIR=""
 TLS_CHANGED=0
 
 ensure_dependencies() {
@@ -111,7 +114,7 @@ PY
 LOCK_HELD=0
 cleanup() {
   status="${1:-$?}"
-  rm -rf "${TLS_STAGE_DIR:-}" 2>/dev/null || true
+  rm -rf "${TLS_STAGE_DIR:-}" "${TLS_BACKUP_DIR:-}" "${VALIDATE_DIR:-}" 2>/dev/null || true
   if [ "${LOCK_HELD:-0}" = 1 ]; then
     rm -rf "$LOCK_DIR" 2>/dev/null || true
   fi
@@ -224,9 +227,53 @@ PY
   TLS_ASSETS_READY=1
 }
 
+rollback_tls_publish() {
+  [ -n "${TLS_BACKUP_DIR:-}" ] && [ -d "$TLS_BACKUP_DIR" ] || return 0
+  if [ -f "$TLS_BACKUP_DIR/.created" ]; then
+    while IFS= read -r created_name || [ -n "$created_name" ]; do
+      [ -n "$created_name" ] || continue
+      rm -f -- "$APP_DIR/$created_name" 2>/dev/null || true
+    done <"$TLS_BACKUP_DIR/.created"
+  fi
+  for backup_file in "$TLS_BACKUP_DIR"/*; do
+    [ -f "$backup_file" ] || continue
+    target="$APP_DIR/$(basename "$backup_file")"
+    mv -f -- "$backup_file" "$target" 2>/dev/null || true
+    chmod 0600 "$target" 2>/dev/null || true
+  done
+  rm -rf -- "$TLS_BACKUP_DIR" 2>/dev/null || true
+  TLS_BACKUP_DIR=""
+}
+
+validate_candidate() {
+  candidate="$1"
+  if [ "$TLS_ASSETS_READY" = 1 ] && [ -n "${TLS_STAGE_DIR:-}" ] && [ -d "$TLS_STAGE_DIR" ]; then
+    VALIDATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mihomo-validate.XXXXXX")" || return 1
+    for existing in "$APP_DIR"/*; do
+      [ -e "$existing" ] || continue
+      base="$(basename "$existing")"
+      [ -f "$TLS_STAGE_DIR/$base" ] && continue
+      ln -s "$existing" "$VALIDATE_DIR/$base" 2>/dev/null || true
+    done
+    for staged in "$TLS_STAGE_DIR"/*; do
+      [ -f "$staged" ] || continue
+      ln -s "$staged" "$VALIDATE_DIR/$(basename "$staged")" 2>/dev/null || true
+    done
+    if (cd "$VALIDATE_DIR" && "$MIHOMO_BIN" -t -d "$VALIDATE_DIR" -f "$candidate" >/dev/null 2>&1); then
+      rm -rf -- "$VALIDATE_DIR" 2>/dev/null || true
+      VALIDATE_DIR=""
+      return 0
+    fi
+    rm -rf -- "$VALIDATE_DIR" 2>/dev/null || true
+    VALIDATE_DIR=""
+    return 1
+  fi
+  (cd "$APP_DIR" && "$MIHOMO_BIN" -t -d "$APP_DIR" -f "$candidate" >/dev/null 2>&1)
+}
+
 validate_and_publish() {
   candidate="$1"
-  if ! /mihomo -t -f "$candidate" >/dev/null 2>&1; then
+  if ! validate_candidate "$candidate"; then
     log_event "失败：Mihomo 校验未通过，运行中的 config.yaml 未修改。"
     return 1
   fi
@@ -262,19 +309,44 @@ validate_and_publish() {
   fi
 
   if [ "$TLS_CHANGED" -eq 1 ]; then
+    TLS_BACKUP_DIR="$(mktemp -d "$APP_DIR/.subscription-tls-backup.XXXXXX")" || {
+      log_event "失败：无法创建 TLS 备份目录，当前配置及 TLS 文件未修改。"
+      return 1
+    }
     for staged in "$TLS_STAGE_DIR"/*; do
       [ -f "$staged" ] || continue
-      target="$APP_DIR/$(basename "$staged")"
+      base="$(basename "$staged")"
+      target="$APP_DIR/$base"
       if ! cmp -s "$staged" "$target"; then
-        mv "$staged" "$target"
-        chmod 0600 "$target"
+        if [ -f "$target" ]; then
+          if ! cp -p "$target" "$TLS_BACKUP_DIR/$base"; then
+            rollback_tls_publish
+            log_event "失败：备份现有 TLS 文件失败，已回滚，运行中的 config.yaml 未修改。"
+            return 1
+          fi
+        else
+          printf '%s
+' "$base" >>"$TLS_BACKUP_DIR/.created"
+        fi
+        if ! mv -f -- "$staged" "$target" || ! chmod 0600 "$target"; then
+          rollback_tls_publish
+          log_event "失败：替换 TLS 文件失败，已回滚，运行中的 config.yaml 未修改。"
+          return 1
+        fi
       fi
     done
   fi
   if ! cmp -s "$candidate" "$CONFIG"; then
-    mv "$candidate" "$CONFIG"
-    chmod 0600 "$CONFIG"
+    if ! mv -f -- "$candidate" "$CONFIG" || ! chmod 0600 "$CONFIG"; then
+      rollback_tls_publish
+      log_event "失败：替换 config.yaml 失败，已回滚 TLS 文件。"
+      return 1
+    fi
     CONFIG_CHANGED=1
+  fi
+  if [ -n "${TLS_BACKUP_DIR:-}" ]; then
+    rm -rf -- "$TLS_BACKUP_DIR" 2>/dev/null || true
+    TLS_BACKUP_DIR=""
   fi
 
   if [ "$TLS_CHANGED" -eq 1 ]; then
@@ -291,17 +363,38 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 LOCK_HELD=1
 
+resolve_restore_backup() {
+  restore_mode=""
+  if [ -r "$SUBSCRIPTION_CONF" ]; then
+    restore_mode="$(sed -n 's/^TEMPLATE_MODE=//p' "$SUBSCRIPTION_CONF" | sed -n '1p')"
+  fi
+  if [ "$restore_mode" = "host" ]; then
+    if [ -r "$APP_DIR/config.host.backup.yaml" ]; then
+      BACKUP="$APP_DIR/config.host.backup.yaml"
+    else
+      BACKUP="$APP_DIR/config.macvlan.backup.yaml"
+    fi
+  elif [ "$restore_mode" = "macvlan" ]; then
+    BACKUP="$APP_DIR/config.macvlan.backup.yaml"
+  elif [ -r "$APP_DIR/config.host.backup.yaml" ] && [ ! -r "$APP_DIR/config.macvlan.backup.yaml" ]; then
+    BACKUP="$APP_DIR/config.host.backup.yaml"
+  else
+    BACKUP="$APP_DIR/config.macvlan.backup.yaml"
+  fi
+}
+
 case "$MODE" in
   --restore)
+    resolve_restore_backup
     if [ ! -r "$BACKUP" ]; then
-      log_event "失败：未找到 config.macvlan.backup.yaml，拒绝恢复。"
+      log_event "失败：未找到 $(basename "$BACKUP")，拒绝恢复。"
       exit 1
     fi
     candidate="$(mktemp "$APP_DIR/.subscription-restore.XXXXXX")"
     cp "$BACKUP" "$candidate"
     if validate_and_publish "$candidate"; then
       if [ "$CONFIG_CHANGED" -eq 1 ]; then
-        log_event "完成：已恢复本地 macvlan 配置并请求重载 Mihomo。"
+        log_event "完成：已恢复本地原始备份配置（$(basename "$BACKUP")）并请求重载 Mihomo。"
       fi
       exit 0
     fi
@@ -419,12 +512,11 @@ PY
     log_event "失败：订阅 YAML 修补失败，运行中的 config.yaml 未修改。"
     exit 1
   fi
+  prepare_tls_assets "$candidate" || {
+    rm -f "$candidate"
+    exit 1
+  }
 fi
-
-prepare_tls_assets "$candidate" || {
-  rm -f "$candidate"
-  exit 1
-}
 
 if validate_and_publish "$candidate"; then
   exit 0

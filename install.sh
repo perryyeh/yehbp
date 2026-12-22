@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.23.02"
+APP_VERSION="2026.12.23.03"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -325,7 +325,7 @@ yehbp_expected_asset_sha256() {
         assets/mihomo/template/server.key) printf '%s\n' "b5af36f5da76bbb80231c2b1bafb36068db0d9479a36704c6de574c1d45b1e58" ;;
         assets/mihomo/template/subscription.host.yaml) printf '%s\n' "95195f486d47dd8c859161716e0e0af151f4a2e67b5d55ec82025fd86131c774" ;;
         assets/mihomo/template/subscription.macvlan.yaml) printf '%s\n' "dafb278639a32e22b76d5f47db22984a65ca3262a4363daaace2f347771ab880" ;;
-        assets/mihomo/template/subscription.sh) printf '%s\n' "733383351bdb9ab249c0fb447aff572bd3b67448ee63abeef6a6ce20797db70d" ;;
+        assets/mihomo/template/subscription.sh) printf '%s\n' "06bc8eb77f92648a14c09bbd4bfdf0b14820f0c21369bdaf9c652d219b6896d4" ;;
         *) return 1 ;;
     esac
 }
