@@ -21,6 +21,52 @@ def run_bash(script, env=None):
     )
 
 
+def env_with_yaml_stub(box, base_env=None):
+    """Provide a minimal yaml stub on PYTHONPATH so tests run without PyYAML (e.g. GitHub CI)."""
+    env = dict(os.environ if base_env is None else base_env)
+    stub_dir = Path(box) / '_pyyaml_stub'
+    stub_dir.mkdir(exist_ok=True)
+    (stub_dir / 'yaml.py').write_text(
+        'import json\n'
+        'def safe_load(text):\n'
+        '    try:\n'
+        '        return json.loads(text)\n'
+        '    except Exception:\n'
+        '        pass\n'
+        '    root = {}\n'
+        '    current_list = None\n'
+        '    current_item = None\n'
+        '    for raw in str(text).splitlines():\n'
+        '        line = raw.split("#", 1)[0].rstrip()\n'
+        '        if not line.strip():\n'
+        '            continue\n'
+        '        if not line.startswith(" ") and line.endswith(":"):\n'
+        '            key = line[:-1].strip()\n'
+        '            current_list = []\n'
+        '            root[key] = current_list\n'
+        '            current_item = None\n'
+        '        elif line.lstrip().startswith("- ") and current_list is not None:\n'
+        '            body = line.lstrip()[2:].strip()\n'
+        '            current_item = {}\n'
+        '            current_list.append(current_item)\n'
+        '            if ":" in body:\n'
+        '                k, v = body.split(":", 1)\n'
+        '                current_item[k.strip()] = v.strip().strip(\'"\').strip("\'")\n'
+        '        elif ":" in line and current_item is not None and line.startswith("  "):\n'
+        '            k, v = line.strip().split(":", 1)\n'
+        '            current_item[k.strip()] = v.strip().strip(\'"\').strip("\'")\n'
+        '        elif ":" in line and not line.startswith(" "):\n'
+        '            k, v = line.split(":", 1)\n'
+        '            root[k.strip()] = v.strip().strip(\'"\').strip("\'")\n'
+        '    return root\n'
+        'def safe_dump(data, **_kw):\n'
+        '    return json.dumps(data, ensure_ascii=False)\n'
+    )
+    existing = env.get('PYTHONPATH', '')
+    env['PYTHONPATH'] = f'{stub_dir}:{existing}' if existing else str(stub_dir)
+    return env
+
+
 class BundledAppAssetsTests(unittest.TestCase):
     def test_installers_use_bundled_assets_instead_of_external_repos(self):
         source = INSTALL.read_text()
@@ -342,6 +388,7 @@ mihomo_subscription_enable_runtime <<< "y"
                 capture_output=True,
                 text=True,
                 cwd=app_dir,
+                env=env_with_yaml_stub(box),
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue(lock_dir.is_dir(), 'skipped process must not remove existing lock')
@@ -354,11 +401,23 @@ mihomo_subscription_enable_runtime <<< "y"
         py_code = m.group(1)
 
         bad_cases = [
-            ('non-tls-extension', 'listeners:\n  - certificate: /etc/ssl/subscription.sh\n    private-key: /etc/ssl/server.key\n'),
-            ('hidden-file', 'listeners:\n  - certificate: /etc/ssl/.hidden.crt\n    private-key: /etc/ssl/server.key\n'),
-            ('unpaired-cert', 'listeners:\n  - certificate: /etc/ssl/server.crt\n'),
+            (
+                'non-tls-extension',
+                'listeners:\n  - certificate: /etc/ssl/subscription.sh\n    private-key: /etc/ssl/server.key\n',
+                '仅允许 .crt/.pem/.cer/.key',
+            ),
+            (
+                'hidden-file',
+                'listeners:\n  - certificate: /etc/ssl/.hidden.crt\n    private-key: /etc/ssl/server.key\n',
+                '缺少有效文件名',
+            ),
+            (
+                'unpaired-cert',
+                'listeners:\n  - certificate: /etc/ssl/server.crt\n',
+                '必须成对出现',
+            ),
         ]
-        for label, yaml_text in bad_cases:
+        for label, yaml_text, expected_err in bad_cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as box:
                 cand = Path(box) / 'cand.yaml'
                 cand.write_text(yaml_text)
@@ -366,8 +425,10 @@ mihomo_subscription_enable_runtime <<< "y"
                     ['python3', '-c', py_code, str(cand), 'https://sub.example.com/dir/sub.yaml'],
                     capture_output=True,
                     text=True,
+                    env=env_with_yaml_stub(box),
                 )
                 self.assertNotEqual(r.returncode, 0, f'{label} should be rejected')
+                self.assertIn(expected_err, r.stderr)
 
     def test_mihomo_template_restore_uses_host_backup_and_falls_back_cleanly(self):
         with tempfile.TemporaryDirectory() as box:
@@ -387,7 +448,7 @@ mihomo_subscription_enable_runtime <<< "y"
                 'URL=https://example.com/sub.yaml\nTEMPLATE_MODE=host\nAPPLY_TEMPLATE=1\n'
             )
 
-            env = dict(os.environ, MIHOMO_BIN=str(fake_mihomo), MIHOMO_SUPERVISOR_BOOT='1')
+            env = env_with_yaml_stub(box, dict(os.environ, MIHOMO_BIN=str(fake_mihomo), MIHOMO_SUPERVISOR_BOOT='1'))
             r = subprocess.run(
                 ['sh', str(sub_script), '--restore'],
                 capture_output=True,
@@ -449,11 +510,14 @@ mihomo_subscription_enable_runtime <<< "y"
                 'URL=https://example.com/sub.yaml\nTEMPLATE_MODE=macvlan\nAPPLY_TEMPLATE=0\n'
             )
 
-            env = dict(
-                os.environ,
-                PATH=f'{fake_bin}:{os.environ.get("PATH", "")}',
-                MIHOMO_BIN=str(fake_mihomo),
-                MIHOMO_SUPERVISOR_BOOT='1',
+            env = env_with_yaml_stub(
+                box,
+                dict(
+                    os.environ,
+                    PATH=f'{fake_bin}:{os.environ.get("PATH", "")}',
+                    MIHOMO_BIN=str(fake_mihomo),
+                    MIHOMO_SUPERVISOR_BOOT='1',
+                ),
             )
             r = subprocess.run(
                 ['sh', str(sub_script), '--once'],
@@ -519,6 +583,7 @@ mihomo_subscription_enable_runtime <<< "y"
                 ],
                 capture_output=True,
                 text=True,
+                env=env_with_yaml_stub(box),
             )
             self.assertEqual(r_val.returncode, 0, r_val.stdout + r_val.stderr)
 
@@ -536,7 +601,7 @@ mihomo_subscription_enable_runtime <<< "y"
             )
             fake_mv.chmod(0o755)
 
-            env = dict(os.environ, PATH=f'{fake_bin}:{os.environ.get("PATH", "")}')
+            env = env_with_yaml_stub(box, dict(os.environ, PATH=f'{fake_bin}:{os.environ.get("PATH", "")}'))
             r_pub = subprocess.run(
                 [
                     'sh', '-c',
