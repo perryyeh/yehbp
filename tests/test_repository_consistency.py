@@ -98,6 +98,37 @@ class RepositoryConsistencyTests(unittest.TestCase):
             'download_yehbp_asset bypasses the checked-asset helper',
         )
 
+    def test_bundled_app_assets_are_pinned(self):
+        import subprocess
+
+        install = (REPO / 'install.sh').read_text()
+        block = install.split('yehbp_expected_asset_sha256()', 1)[1].split('}', 1)[0]
+        pinned = {
+            rel
+            for rel, _digest in re.findall(
+                r'^\s*(assets/[^\s\)]+)\)\s+printf\s+\'%s\\n\'\s+"([0-9a-fA-F]{64})"\s*;;',
+                block,
+                re.M,
+            )
+        }
+        subdirs = sorted(set(re.findall(r'yehbp-assets://([A-Za-z0-9._/-]+)', install)))
+        self.assertTrue(subdirs, 'expected at least one yehbp-assets:// reference')
+        missing = []
+        for subdir in subdirs:
+            r = subprocess.run(
+                ['bash', '-c', f'YEHBP_SOURCE_ONLY=1 source "{REPO / "install.sh"}"; yehbp_app_asset_files "{subdir}"'],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 0, f'yehbp_app_asset_files failed for {subdir}: {r.stderr}')
+            files = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+            self.assertTrue(files, f'no files returned for {subdir}')
+            for fname in files:
+                rel = f'assets/{subdir}/{fname}'
+                if rel not in pinned:
+                    missing.append(rel)
+        self.assertEqual(missing, [], f'bundled app assets missing from SHA-256 manifest: {missing}')
+
 
 if __name__ == '__main__':
     unittest.main()

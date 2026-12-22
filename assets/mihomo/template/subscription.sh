@@ -108,10 +108,13 @@ PY
   rm -f "$body" "$existing" "$tmp"
 }
 
+LOCK_HELD=0
 cleanup() {
   status="${1:-$?}"
   rm -rf "${TLS_STAGE_DIR:-}" 2>/dev/null || true
-  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  if [ "${LOCK_HELD:-0}" = 1 ]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+  fi
   return "$status"
 }
 trap 'status=$?; cleanup "$status"' 0 1 2 15
@@ -147,20 +150,27 @@ base = sys.argv[2]
 value = yaml.safe_load(path.read_text(encoding='utf-8'))
 if not isinstance(value, dict):
     raise SystemExit('订阅根节点必须是 YAML mapping。')
+ALLOWED_TLS_SUFFIXES = {'.crt', '.pem', '.cer', '.key'}
 assets = []
 seen = set()
 for listener in value.get('listeners') or []:
     if not isinstance(listener, dict):
         continue
+    has_cert = 'certificate' in listener
+    has_key = 'private-key' in listener
+    if not has_cert and not has_key:
+        continue
+    if has_cert != has_key:
+        raise SystemExit('listeners 的 certificate 与 private-key 必须成对出现。')
     for field in ('certificate', 'private-key'):
-        if field not in listener:
-            continue
         original = listener[field]
         if not isinstance(original, str):
             raise SystemExit(f'listeners.{field} 必须是字符串路径。')
         name = PurePosixPath(original).name
-        if name in ('', '.', '..'):
+        if name in ('', '.', '..') or name.startswith('.'):
             raise SystemExit(f'listeners.{field} 缺少有效文件名。')
+        if PurePosixPath(name).suffix.lower() not in ALLOWED_TLS_SUFFIXES:
+            raise SystemExit(f'listeners.{field} 仅允许 .crt/.pem/.cer/.key 文件：{name}')
         listener[field] = f'./{name}'
         if name not in seen:
             seen.add(name)
@@ -279,6 +289,7 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   log_event "跳过：已有订阅更新任务正在执行。"
   exit 0
 fi
+LOCK_HELD=1
 
 case "$MODE" in
   --restore)

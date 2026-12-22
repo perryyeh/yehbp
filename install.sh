@@ -2,7 +2,7 @@
 
 APP_NAME="yehbp"
 APP_TITLE="Yeh Bypass Gateway"
-APP_VERSION="2026.12.23.01"
+APP_VERSION="2026.12.23.02"
 REPO_URL="https://github.com/perryyeh/yehbp"
 RAW_GITHUB_BASE="https://raw.githubusercontent.com/perryyeh/yehbp/main"
 RAW_INSTALL_URL="${RAW_GITHUB_BASE}/install.sh"
@@ -325,7 +325,7 @@ yehbp_expected_asset_sha256() {
         assets/mihomo/template/server.key) printf '%s\n' "b5af36f5da76bbb80231c2b1bafb36068db0d9479a36704c6de574c1d45b1e58" ;;
         assets/mihomo/template/subscription.host.yaml) printf '%s\n' "95195f486d47dd8c859161716e0e0af151f4a2e67b5d55ec82025fd86131c774" ;;
         assets/mihomo/template/subscription.macvlan.yaml) printf '%s\n' "dafb278639a32e22b76d5f47db22984a65ca3262a4363daaace2f347771ab880" ;;
-        assets/mihomo/template/subscription.sh) printf '%s\n' "79328c72ae414e4241145698b8da0f36dfc5ff613c5c268507fbbed66e849f61" ;;
+        assets/mihomo/template/subscription.sh) printf '%s\n' "733383351bdb9ab249c0fb447aff572bd3b67448ee63abeef6a6ce20797db70d" ;;
         *) return 1 ;;
     esac
 }
@@ -4749,10 +4749,11 @@ read_mihomo_geox_url() {
             exit
         }
     ' "$file")"
-    value="${value%\"}"
-    value="${value#\"}"
-    value="${value%'''}"
-    value="${value#'''}"
+    local sq="'"
+    case "$value" in
+        \"*\") value="${value#\"}" ; value="${value%\"}" ;;
+        "$sq"*"$sq") value="${value#"$sq"}" ; value="${value%"$sq"}" ;;
+    esac
     [ -n "$value" ] || return 1
     printf '%s\n' "$value"
 }
@@ -4767,11 +4768,11 @@ install_mihomo_geodata() {
         url="$(read_mihomo_geox_url "$config_template" "$key")" || continue
         target="$WORK_DIR/$filename"
 
-        if [ -s "$target" ]; then
+        if [ -f "$target" ] && [ ! -L "$target" ] && [ -s "$target" ]; then
             continue
         fi
-        if [ -n "${TARGET_DIR:-}" ] && [ "$TARGET_DIR" != "$WORK_DIR" ] && [ -s "$TARGET_DIR/$filename" ]; then
-            if cp -a "$TARGET_DIR/$filename" "$target"; then
+        if [ -n "${TARGET_DIR:-}" ] && [ "$TARGET_DIR" != "$WORK_DIR" ] && [ -f "$TARGET_DIR/$filename" ] && [ ! -L "$TARGET_DIR/$filename" ] && [ -s "$TARGET_DIR/$filename" ]; then
+            if cp -p "$TARGET_DIR/$filename" "$target"; then
                 echo "ℹ️ 复用已有 Mihomo 数据库：${filename}"
                 continue
             fi

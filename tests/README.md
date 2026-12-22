@@ -55,7 +55,8 @@ bash -n assets/iptv/rtp2httpd.sh
 | `test_iptv_reference_*.py` | 独立单文件参考脚本：三步协议与完整数据、默认完整目录获取/旧false忽略与只读保留、隐藏输入配置、目录隔离、首次/重入交互、离线生成禁止联网、目录补名及HD/高清/4K保留、主输出与副本字节一致、统一config=与output=（.m3u为文件、其余为目录、已有类型冲突拒绝、建目录失败只提示主列表且不报成功）、旧--config-dir/--output-dir/--stdin报迁移、并发锁/脚本碰撞保护、父目录权限与原子失败保护 |
 | `test_compose_mac_check.py` | Compose 文件/项目/环境恢复、MAC 覆盖检查、wrapper 退出状态 |
 | `test_remaining_fixes.py` | 安装退出状态、VLAN 输入、依赖失败、Compose 私有临时文件与信号清理 |
-| `test_repository_consistency.py` | VERSION 与 APP_VERSION 一致、README 数字菜单同步 |
+| `test_bundled_app_assets.py` | 内置应用模板（librespeed/ddnsgo/lucky/mihomo）暂存、SHA-256 校验、Mihomo geodata 下载/复用与订阅模板锁/TLS 白名单 |
+| `test_repository_consistency.py` | VERSION 与 APP_VERSION 一致、README 数字菜单同步、内置资产 SHA-256 清单覆盖 |
 
 默认套件只执行提取的生产函数或加载受测模块，在临时目录操作夹具；Docker、systemd、NetworkManager、包管理及下载操作由 mock 替代，不运行完整安装入口、不需要真实服务、SSH 或 root。迁移测试实际复制沙箱文件并比较权限、UID/GID、硬链接和符号链接；生产 rsync 的 `-aHAX --numeric-ids` 参数另有断言。macOS 的真实复制仅使用支持的 `-aH --numeric-ids`，不能据此声称 Linux ACL/xattr 已通过集成测试。
 
