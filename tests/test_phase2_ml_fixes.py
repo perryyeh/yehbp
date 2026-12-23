@@ -349,7 +349,7 @@ require_curl_for_configured_proxy
             self.assertNotEqual(res.returncode, 0, f"expected invalid endpoint to fail: {bad}")
 
     def test_l5_surge_ipv6_router_skips_redundant_route_replace(self):
-        src = (REPO / "assets/macmini/surge-ipv6-router").read_text(encoding="utf-8")
+        src = (REPO / "assets/surge/surge-ipv6-router").read_text(encoding="utf-8")
         self.assertRegex(src, r'route.*get|current|already')
 
     def test_l6_mihomo_subscription_uses_host_backup_filename(self):
