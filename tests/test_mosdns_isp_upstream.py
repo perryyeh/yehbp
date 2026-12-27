@@ -203,17 +203,18 @@ plugins:
       - matches: "qtype 64 65"
         exec: return
 
-      # 先带 ECS 查 Cloudflare/Google：
-      # - 非 A/AAAA：不参与国内/海外 IP 判定，直接返回 Cloudflare/Google 真实结果。
+      # 非 A/AAAA：64/65 已在前面拦截；其余类型不带 ECS，直接走 Cloudflare/Google 真实查询。
+      - matches: "!qtype 1 28"
+        exec: $forward_proxy_group
+      - matches: "!qtype 1 28"
+        exec: return
+
+      # 仅 A/AAAA 才附加 ECS 查 Cloudflare/Google，做国内外 IP 判定：
       # - A/AAAA 返回空：不补查国内 DNS，后续交给 fakeip 兜底。
       # - A/AAAA 返回 CN IP：清 ECS 后用国内 DNS 重查，拿更合适的国内 IP。
       # - A/AAAA 返回海外 IP：后续交给 fakeip。
       - exec: $ecs_cn
       - exec: $forward_proxy_group
-
-      # 非 A/AAAA：64/65 已在前面拦截；其余类型直接返回带 ECS 的 Cloudflare/Google 结果。
-      - matches: "!qtype 1 28"
-        exec: return
 
       # A/AAAA 是 CN IP → 清 ECS 后用国内 DNS 重查，拿更合适的国内 IP
       - matches:
