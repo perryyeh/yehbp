@@ -19,11 +19,17 @@ class RepositoryConsistencyTests(unittest.TestCase):
         source = (REPO / 'install.sh').read_text()
         menu = source.split('function show_menu()', 1)[1].split('# ========== 工具函数', 1)[0]
         entries = set(re.findall(r'echo "(\d+)）', menu))
-        readme = (REPO / 'README.md').read_text()
-        table = readme.split('## ⚙️ 脚本菜单说明', 1)[1].split('## 🚀 使用方法', 1)[0]
-        documented = set(re.findall(r'^\| (\d+)\s*(?:\||/)', table, re.M))
         self.assertTrue(entries, 'no menu entries found')
-        self.assertEqual(entries, documented)
+        readme_sections = [
+            ('README.md', '## ⚙️ Menu Reference', '## 🚀 Quick Start'),
+            ('README.zh-CN.md', '## ⚙️ 脚本菜单说明', '## 🚀 快速开始'),
+        ]
+        for filename, start_heading, end_heading in readme_sections:
+            with self.subTest(readme=filename):
+                readme = (REPO / filename).read_text()
+                table = readme.split(start_heading, 1)[1].split(end_heading, 1)[0]
+                documented = set(re.findall(r'^\| (\d+)\s*(?:\||/)', table, re.M))
+                self.assertEqual(entries, documented)
 
     def test_asset_ref_defaults_to_main(self):
         source = (REPO / 'install.sh').read_text()
